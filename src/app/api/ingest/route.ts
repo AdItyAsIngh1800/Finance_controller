@@ -85,7 +85,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     const result = await ingestCsv(client, {
       datasetId,
-      userId: user.id,
       domain: (dataset as { domain: 'settlement' | 'bank' }).domain,
       side,
       text: await file.text(),

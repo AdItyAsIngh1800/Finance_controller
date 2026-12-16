@@ -24,13 +24,9 @@ import { generateBankDataset } from '@/core/generate/bank';
 import { generateSettlementDataset } from '@/core/generate/settlement';
 import type { GeneratedDataset } from '@/core/generate/manifest';
 import { isDomain } from '@/core/taxonomy';
-import type { Domain, NormalizedRecord } from '@/core/types';
-import { runReconciliation } from '@/lib/pipeline';
-import { encodeForJsonb } from '@/lib/serialize';
+import type { Domain } from '@/core/types';
+import { replaceCsvSide, runReconciliation } from '@/lib/pipeline';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
-
-/** Rows are written in batches so a large insert stays within request limits. */
-const INSERT_BATCH_SIZE = 500;
 
 /** Human-readable dataset names. */
 const DATASET_NAMES: Readonly<Record<Domain, string>> = {
@@ -69,41 +65,18 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
   const datasetId = (created as { id: string }).id;
 
-  /** Writes one side's records. */
-  const insertSide = async (
-    table: 'source_records' | 'ledger_entries',
-    records: readonly NormalizedRecord[],
-  ): Promise<string | null> => {
-    const rows = records.map((record) => ({
-      user_id: user.id,
-      dataset_id: datasetId,
-      external_ref: record.externalRef,
-      normalized_ref: record.normalizedRef,
-      txn_date: record.date,
-      amount_minor: record.amountMinor.toString(),
-      description: record.description,
-      detail: encodeForJsonb(record.detail),
-      origin: 'csv',
-    }));
-
-    for (let start = 0; start < rows.length; start += INSERT_BATCH_SIZE) {
-      const { error } = await client.from(table).insert(rows.slice(start, start + INSERT_BATCH_SIZE));
-      if (error !== null) return error.message;
-    }
-    return null;
-  };
-
-  const sourceError = await insertSide('source_records', dataset.source);
-  if (sourceError !== null) {
-    return NextResponse.json({ error: `Could not seed records: ${sourceError}` }, { status: 500 });
-  }
-  const ledgerError = await insertSide('ledger_entries', dataset.ledger);
-  if (ledgerError !== null) {
-    return NextResponse.json({ error: `Could not seed records: ${ledgerError}` }, { status: 500 });
+  try {
+    await replaceCsvSide(client, { datasetId, side: 'source', records: dataset.source });
+    await replaceCsvSide(client, { datasetId, side: 'ledger', records: dataset.ledger });
+  } catch (cause) {
+    return NextResponse.json(
+      { error: cause instanceof Error ? cause.message : 'Could not seed records.' },
+      { status: 500 },
+    );
   }
 
   try {
-    const { runId } = await runReconciliation(client, { datasetId, userId: user.id, domain });
+    const { runId } = await runReconciliation(client, { datasetId, domain });
     return NextResponse.json({
       datasetId,
       runId,

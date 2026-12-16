@@ -42,7 +42,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     const { runId, result } = await runReconciliation(client, {
       datasetId,
-      userId: user.id,
       domain: (dataset as { domain: 'settlement' | 'bank' }).domain,
     });
     return NextResponse.json({ runId, stats: { ...result.stats, matchesByTier: result.stats.matchesByTier } });

@@ -30,9 +30,6 @@ import type {
 import { decodeFromJsonb, encodeForJsonb, readMinorColumn } from './serialize';
 import { fetchAll } from './supabase/query';
 
-/** Rows are written in batches so a large upload does not exceed request limits. */
-const INSERT_BATCH_SIZE = 500;
-
 /** Which table holds a given side of a dataset. */
 function tableForSide(side: RecordSide): 'source_records' | 'ledger_entries' {
   return side === 'source' ? 'source_records' : 'ledger_entries';
@@ -75,20 +72,19 @@ export interface IngestResult {
  * repeat, and it matches what a user means by "upload my ledger".
  *
  * @param client - Supabase client bound to the signed-in user's session.
- * @param options - Dataset, side, domain, owner, and file contents.
+ * @param options - Dataset, side, domain, and file contents.
  * @returns How many records were written, or the errors that prevented it.
  */
 export async function ingestCsv(
   client: SupabaseClient,
   options: {
     readonly datasetId: string;
-    readonly userId: string;
     readonly domain: Domain;
     readonly side: RecordSide;
     readonly text: string;
   },
 ): Promise<IngestResult> {
-  const { datasetId, userId, domain, side, text } = options;
+  const { datasetId, domain, side, text } = options;
   const parsed = parseForDomain(domain, text, side);
 
   if (parsed.errors.length > 0) {
@@ -98,34 +94,51 @@ export async function ingestCsv(
     return { inserted: 0, errors: [{ lineNumber: 1, reason: 'file contains no data rows' }] };
   }
 
-  const table = tableForSide(side);
+  return { inserted: await replaceCsvSide(client, { datasetId, side, records: parsed.records }), errors: [] };
+}
 
-  // Replace: clear this side before writing. Scoped to the dataset, and RLS
-  // scopes it to the user on top of that.
-  const { error: deleteError } = await client.from(table).delete().eq('dataset_id', datasetId);
-  if (deleteError !== null) {
-    throw new Error(`Could not clear existing ${side} records: ${deleteError.message}`);
+/**
+ * Swaps one side's CSV rows for new ones, in a single transaction.
+ *
+ * Either every new row is stored and the old ones are gone, or nothing changed.
+ * Records confirmed from documents are left alone; they did not come from the
+ * file being replaced.
+ *
+ * ponytail: the whole side travels in one request, so the ceiling is the
+ * gateway's body limit. Load through a staging table if files outgrow it.
+ *
+ * @param client - Supabase client bound to the signed-in user's session.
+ * @param options - Dataset, side, and the records to store.
+ * @returns How many rows were written.
+ * @throws {Error} If nothing was saved, including when the dataset is not theirs.
+ *
+ * @see supabase/migrations/20261217000001_atomic_writes.sql
+ */
+export async function replaceCsvSide(
+  client: SupabaseClient,
+  options: {
+    readonly datasetId: string;
+    readonly side: RecordSide;
+    readonly records: readonly NormalizedRecord[];
+  },
+): Promise<number> {
+  const { datasetId, side, records } = options;
+  const { data, error } = await client.rpc('replace_csv_side', {
+    p_dataset_id: datasetId,
+    p_side: side,
+    p_rows: records.map((record) => ({
+      external_ref: record.externalRef,
+      normalized_ref: record.normalizedRef,
+      txn_date: record.date,
+      amount_minor: record.amountMinor.toString(),
+      description: record.description,
+      detail: encodeForJsonb(record.detail),
+    })),
+  });
+  if (error !== null) {
+    throw new Error(`Could not save the ${side} records, so nothing was changed: ${error.message}`);
   }
-
-  const rows = parsed.records.map((record) => ({
-    user_id: userId,
-    dataset_id: datasetId,
-    external_ref: record.externalRef,
-    normalized_ref: record.normalizedRef,
-    txn_date: record.date,
-    amount_minor: record.amountMinor.toString(),
-    description: record.description,
-    detail: encodeForJsonb(record.detail),
-    origin: 'csv',
-  }));
-
-  for (let start = 0; start < rows.length; start += INSERT_BATCH_SIZE) {
-    const batch = rows.slice(start, start + INSERT_BATCH_SIZE);
-    const { error } = await client.from(table).insert(batch);
-    if (error !== null) throw new Error(`Could not write ${side} records: ${error.message}`);
-  }
-
-  return { inserted: rows.length, errors: [] };
+  return data as number;
 }
 
 /** Shape of a persisted record row as read back for reconciliation. */
@@ -194,15 +207,18 @@ export interface RunSummary {
  * it. A result therefore stays explicable months later, after someone has
  * retuned the defaults.
  *
+ * The run and everything it found are saved in one transaction. A run stored
+ * without its exceptions would read as a clean result.
+ *
  * @param client - Supabase client bound to the signed-in user's session.
- * @param options - Dataset, domain, and owner.
+ * @param options - Dataset and domain.
  * @returns The new run's id and the engine's result.
  */
 export async function runReconciliation(
   client: SupabaseClient,
-  options: { readonly datasetId: string; readonly userId: string; readonly domain: Domain },
+  options: { readonly datasetId: string; readonly domain: Domain },
 ): Promise<RunSummary> {
-  const { datasetId, userId, domain } = options;
+  const { datasetId, domain } = options;
 
   const [source, ledger] = await Promise.all([
     loadSide(client, datasetId, 'source'),
@@ -217,11 +233,9 @@ export async function runReconciliation(
   const result = reconcile({ domain, source, ledger, params: DEFAULT_RECON_PARAMS });
   const durationMs = Date.now() - started;
 
-  const { data: run, error: runError } = await client
-    .from('recon_runs')
-    .insert({
-      user_id: userId,
-      dataset_id: datasetId,
+  const { data: runId, error } = await client.rpc('save_recon_run', {
+    p_dataset_id: datasetId,
+    p_run: {
       params: encodeForJsonb(result.params),
       source_count: result.stats.sourceCount,
       ledger_count: result.stats.ledgerCount,
@@ -229,54 +243,28 @@ export async function runReconciliation(
       exception_count: result.stats.exceptionCount,
       match_rate: result.stats.matchRate,
       duration_ms: durationMs,
-    })
-    .select('id')
-    .single();
+    },
+    p_matches: result.matches.map((match) => ({
+      source_record_ids: match.sourceRecordIds,
+      ledger_entry_ids: match.ledgerEntryIds,
+      tier: match.tier,
+      amount_delta_minor: match.amountDeltaMinor.toString(),
+      day_delta: match.dayDelta,
+      rationale: match.rationale,
+    })),
+    p_exceptions: result.exceptions.map((exception) => ({
+      type: exception.type,
+      severity: exception.severity,
+      source_record_ids: exception.sourceRecordIds,
+      ledger_entry_ids: exception.ledgerEntryIds,
+      stated_reason: exception.statedReason,
+      evidence: encodeForJsonb(exception.evidence),
+      suggested_action: exception.suggestedAction ?? null,
+    })),
+  });
+  if (error !== null) throw new Error(`Could not save the run: ${error.message}`);
 
-  if (runError !== null || run === null) {
-    throw new Error(`Could not record the run: ${runError?.message ?? 'no row returned'}`);
-  }
-
-  const runId = (run as { id: string }).id;
-
-  const matchRows = result.matches.map((match) => ({
-    user_id: userId,
-    recon_run_id: runId,
-    source_record_ids: match.sourceRecordIds,
-    ledger_entry_ids: match.ledgerEntryIds,
-    tier: match.tier,
-    amount_delta_minor: match.amountDeltaMinor.toString(),
-    day_delta: match.dayDelta,
-    rationale: match.rationale,
-  }));
-
-  const exceptionRows = result.exceptions.map((exception) => ({
-    user_id: userId,
-    recon_run_id: runId,
-    type: exception.type,
-    severity: exception.severity,
-    source_record_ids: exception.sourceRecordIds,
-    ledger_entry_ids: exception.ledgerEntryIds,
-    stated_reason: exception.statedReason,
-    evidence: encodeForJsonb(exception.evidence),
-    suggested_action: exception.suggestedAction ?? null,
-  }));
-
-  for (let start = 0; start < matchRows.length; start += INSERT_BATCH_SIZE) {
-    const { error } = await client
-      .from('matches')
-      .insert(matchRows.slice(start, start + INSERT_BATCH_SIZE));
-    if (error !== null) throw new Error(`Could not write matches: ${error.message}`);
-  }
-
-  for (let start = 0; start < exceptionRows.length; start += INSERT_BATCH_SIZE) {
-    const { error } = await client
-      .from('exceptions')
-      .insert(exceptionRows.slice(start, start + INSERT_BATCH_SIZE));
-    if (error !== null) throw new Error(`Could not write exceptions: ${error.message}`);
-  }
-
-  return { runId, result };
+  return { runId: runId as string, result };
 }
 
 /**
