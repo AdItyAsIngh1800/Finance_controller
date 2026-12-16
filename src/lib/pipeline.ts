@@ -400,3 +400,42 @@ export async function promoteExtraction(
   if (alreadyPromoted) throw new Error('This document is already in the ledger.');
   return (inserted as { id: string }).id;
 }
+
+/**
+ * Deletes every stored file belonging to one dataset.
+ *
+ * Re-lists after each batch, because a listing returns at most 100 files and
+ * does not say whether there were more.
+ *
+ * Throws if anything is left behind, so the caller can stop before deleting the
+ * dataset row. Once that row is gone nothing in the product points at the files
+ * any more, and a client's statement would stay in storage with no way to find it.
+ *
+ * @param client - Supabase client bound to the signed-in user's session.
+ * @param options - The owner and dataset, which together name the folder.
+ * @throws {Error} If a listing or a deletion fails, or removes nothing.
+ *
+ * @see docs/REQUIREMENTS.md FR-2.4
+ */
+export async function deleteDatasetFiles(
+  client: SupabaseClient,
+  options: { readonly userId: string; readonly datasetId: string },
+): Promise<void> {
+  const bucket = client.storage.from('documents');
+  // The same layout the upload endpoint writes and the storage policy keys on.
+  const folder = `${options.userId}/${options.datasetId}`;
+  for (;;) {
+    const { data: files, error: listError } = await bucket.list(folder);
+    if (listError !== null) throw new Error(`Could not list stored files: ${listError.message}`);
+    if (files.length === 0) return;
+
+    const { data: removed, error } = await bucket.remove(
+      files.map((file) => `${folder}/${file.name}`),
+    );
+    // A file the policy will not release is skipped without an error. Without
+    // the second check this would list the same files forever.
+    if (error !== null || removed.length === 0) {
+      throw new Error(`Could not delete stored files: ${error?.message ?? 'none were removed'}`);
+    }
+  }
+}

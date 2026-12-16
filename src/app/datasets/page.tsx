@@ -23,6 +23,7 @@ import {
   SectionHeading,
   SelectField,
 } from '@/components/ui';
+import { deleteDatasetFiles } from '@/lib/pipeline';
 import { fetchAll } from '@/lib/supabase/query';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 import { isDomain } from '@/core/taxonomy';
@@ -67,8 +68,8 @@ async function createDataset(formData: FormData): Promise<void> {
  *
  * Records, runs, matches and exceptions are removed by the schema's cascading
  * foreign keys. Storage objects are **not** — no cascade reaches the bucket —
- * so uploaded documents are removed explicitly first. Skipping that would leave
- * files nobody can see and nobody can delete, still counting against storage.
+ * so uploaded documents are removed explicitly first, and a failure there stops
+ * the delete. Carrying on would leave files nobody can see and nobody can delete.
  *
  * RLS scopes the delete to the signed-in user, so a dataset belonging to
  * someone else matches no row rather than raising.
@@ -86,15 +87,7 @@ async function deleteDataset(formData: FormData): Promise<void> {
 
   const supabase = await createClient();
 
-  // Documents live under `{userId}/{datasetId}/…`, which is also what the
-  // storage policy keys on.
-  const prefix = `${user.id}/${datasetId}`;
-  const { data: objects } = await supabase.storage.from('documents').list(prefix);
-  if (objects !== null && objects.length > 0) {
-    await supabase.storage
-      .from('documents')
-      .remove(objects.map((object) => `${prefix}/${object.name}`));
-  }
+  await deleteDatasetFiles(supabase, { userId: user.id, datasetId });
 
   const { error } = await supabase.from('datasets').delete().eq('id', datasetId);
   if (error !== null) throw new Error(`Could not delete the dataset: ${error.message}`);
