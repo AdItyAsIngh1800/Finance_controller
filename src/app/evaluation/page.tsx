@@ -35,6 +35,7 @@ const TIER_LABELS: Readonly<Record<string, string>> = {
   EXACT_AMOUNT_DATE: 'Amount and date',
   FUZZY_REF: 'Similar reference',
   PARTIAL_SET: 'Combined payments',
+  MANUAL: 'Paired by hand',
 };
 
 export default function EvaluationPage() {
@@ -61,7 +62,7 @@ export default function EvaluationPage() {
         {/* The headline is not the match rate. A tool can score 100% by matching
             everything to anything; what it cannot fake is never mismatching. */}
         <Card className="mt-8 p-5 sm:p-7">
-          <p className="eyebrow">False matches</p>
+          <p className="eyebrow">Wrong automatic matches</p>
           {/* The double rule needs a run of width to read as the accounting
               convention it is; on a single-digit figure it would otherwise draw
               only under the glyph and look like a strikethrough. */}
@@ -69,11 +70,13 @@ export default function EvaluationPage() {
             {totalFalseMatches}
           </p>
           <p className="prose-measure mt-4 text-sm leading-relaxed text-ink-muted">
-            A record pair the ground truth says should not match, which the engine matched anyway.
+            A pair the ground truth says does not belong together, which the engine matched without
+            asking anyone.
             This is the metric that matters most: a false exception costs a reviewer thirty seconds,
             whereas a false match silently hides the discrepancy this tool exists to catch. The two
             errors are not symmetric, and the thresholds do not treat them as such. Recall may miss 5%.
-            This must be zero.
+            This must be zero. A wrong <em>suggestion</em> is a different thing: a person sees it and
+            turns it down before it counts. Those are reported below each domain.
           </p>
         </Card>
 
@@ -170,7 +173,7 @@ function Scorecard({ card }: { readonly card: DomainScorecard }) {
       <SectionHeading
         trailing={
           <span className="font-mono text-xs text-ink-muted">
-            {((card.matchedCount / card.sourceCount) * 100).toFixed(1)}% matched ·{' '}
+            {((card.matchedCount / card.sourceCount) * 100).toFixed(1)}% matched automatically ·{' '}
             {card.durationMs.toFixed(0)} ms
           </span>
         }
@@ -191,6 +194,7 @@ function Scorecard({ card }: { readonly card: DomainScorecard }) {
                 </th>
                 <th scope="col" className="px-4 py-2 text-right font-medium">Planted</th>
                 <th scope="col" className="px-4 py-2 text-right font-medium">Reported</th>
+                <th scope="col" className="px-4 py-2 text-right font-medium">In a suggestion</th>
                 <th scope="col" className="px-4 py-2 text-right font-medium">Precision</th>
                 <th scope="col" className="px-4 py-2 text-right font-medium">Recall</th>
               </tr>
@@ -204,6 +208,7 @@ function Scorecard({ card }: { readonly card: DomainScorecard }) {
                   <td className="px-4 py-2 font-mono text-xs">{row.type}</td>
                   <td className="px-4 py-2 text-right font-mono">{row.planted}</td>
                   <td className="px-4 py-2 text-right font-mono">{row.reported}</td>
+                  <td className="px-4 py-2 text-right font-mono">{row.inSuggestion}</td>
                   <td className="px-4 py-2 text-right font-mono">{row.precision.toFixed(2)}</td>
                   <td className="px-4 py-2 text-right font-mono">{row.recall.toFixed(2)}</td>
                 </tr>
@@ -211,7 +216,7 @@ function Scorecard({ card }: { readonly card: DomainScorecard }) {
             </tbody>
             {/*
               The one figure the methodology turns on — planted against
-              reported — currently costs the reader seven additions to check.
+              reported — would otherwise cost the reader seven additions to check.
               Under the single rule that bookkeeping uses for a subtotal, as
               against the double rule under the closing figure above.
 
@@ -231,6 +236,9 @@ function Scorecard({ card }: { readonly card: DomainScorecard }) {
                 <td className="px-4 py-2 text-right font-mono">
                   {scored.reduce((sum, row) => sum + row.reported, 0)}
                 </td>
+                <td className="px-4 py-2 text-right font-mono">
+                  {scored.reduce((sum, row) => sum + row.inSuggestion, 0)}
+                </td>
                 <td className="px-4 py-2" />
                 <td className="px-4 py-2" />
               </tr>
@@ -239,8 +247,14 @@ function Scorecard({ card }: { readonly card: DomainScorecard }) {
         </TableScroller>
       </Card>
 
-      <p className="mt-3 text-xs text-ink-muted">
-        Matched by:{' '}
+      <p className="prose-measure mt-3 text-xs leading-relaxed text-ink-muted">
+        {card.score.suggestions.right + card.score.suggestions.wrong} weaker pairs were suggested for
+        a person to confirm: {card.score.suggestions.right} right, {card.score.suggestions.wrong}{' '}
+        wrong. A planted discrepancy held inside a suggestion has been shown to a person, so it
+        counts towards recall, but it is listed separately because the engine did not name it.
+      </p>
+      <p className="mt-1 text-xs text-ink-muted">
+        Matched or suggested by:{' '}
         {Object.entries(card.matchesByTier)
           .map(([tier, count]) => `${TIER_LABELS[tier] ?? tier} ${count}`)
           .join(' · ')}

@@ -172,7 +172,9 @@ export const GROUNDING_RESULTS = {
 export const KNOWN_LIMITATIONS: readonly string[] = [
   'Validated on synthetic data only. This system has never seen a real bank statement, and every figure here is measured against data it generated itself. That tests whether the engine implements its own logic correctly . It does not test whether the logic survives real-world mess.',
   'Planted discrepancies are cleanly typed. Real ones compound: a partial payment that is also late and also mis-keyed.',
-  'Partial payments are matched across at most three records. A payment split four or more ways is missed rather than searched for, because subset-sum cost grows sharply with set size.',
+  'Only records whose references agree are matched automatically. Books kept under their own voucher numbers will start near 0% reconciled, with nearly everything waiting for a person to confirm.',
+  'Payments split four or more ways are found only when they share a reference, such as ORD-4500-1 and ORD-4500-2. Without one they are missed rather than searched for, because subset-sum cost grows sharply with set size.',
+  'Two records with the same reference, date and amount cannot be told apart, so an answer about them is asked for again on every run.',
   'Single currency per dataset. Cross-currency matching needs FX-rate-at-date and is out of scope.',
   'Extraction confidence is self-reported by the model. It is measurably informative on the documents tested, but a confidently wrong reading remains possible . The gate reduces that risk. It does not eliminate it.',
   'The agent answers only about persisted reconciliation results. It cannot compute a figure the engine did not, and it does not forecast.',

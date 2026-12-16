@@ -273,8 +273,8 @@ export default async function HomePage() {
           than for grouping things that are already adjacent.
         */}
         <div className="enter-stagger mt-12 grid grid-cols-2 gap-y-6 border-t border-rule-strong pt-6 sm:grid-cols-4">
-          <Stat value={String(falseMatches)} label="False matches, both domains" />
-          <Stat value={matchRate} label="Source records matched" />
+          <Stat value={String(falseMatches)} label="Wrong automatic matches, both domains" />
+          <Stat value={matchRate} label="Matched without asking anyone" />
           <Stat value={String(EXCEPTION_TYPES.length)} label="Exception types detected" />
           <Stat value={String(scorecards.length)} label="Domains, one shared engine" />
         </div>

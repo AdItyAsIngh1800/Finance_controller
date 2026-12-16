@@ -30,7 +30,7 @@ export const contentType = 'image/png';
 
 /** Alt text, used by clients that surface it. */
 export const alt =
-  'AI Finance Controller — zero false matches across both reconciliation domains';
+  'AI Finance Controller — zero wrong automatic matches across both reconciliation domains';
 
 /* Dark-theme tokens, inlined because Satori cannot resolve CSS variables. */
 const PAGE = '#11130f';
@@ -83,7 +83,7 @@ export default function OpengraphImage() {
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column' }}>
-          <div style={{ fontSize: 26, color: INK_MUTED }}>False matches, both domains</div>
+          <div style={{ fontSize: 26, color: INK_MUTED }}>Wrong automatic matches, both domains</div>
           {/* The double rule under a closing figure, as on the accuracy page —
               drawn as two rules rather than `border: double`, which Satori
               cannot parse (it supports solid and dashed only). Two stacked

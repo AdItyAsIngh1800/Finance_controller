@@ -119,12 +119,12 @@ export default async function SettingsPage() {
               <Row
                 label="Reference similarity"
                 value={`≥ ${params.refSimilarityThreshold}`}
-                detail="Roughly one character in eight. Set high because a loose reference match is the likeliest route to a false match, and a false match is the error this tool must not make."
+                detail="Roughly one character in eight. A similar reference is only ever suggested, never matched for you, and only when the dates are close too."
               />
               <Row
                 label="Combined payments"
                 value={`≤ ${params.maxPartialSetSize} records`}
-                detail="A payment split four or more ways is missed rather than searched for: subset-sum cost grows sharply with set size, and a miss is a cheaper error than a wrong pairing."
+                detail="The limit when payments share no reference. Instalments that do share one, such as ORD-4500-1 and ORD-4500-2, are matched however many there are."
               />
             </dl>
           </Card>

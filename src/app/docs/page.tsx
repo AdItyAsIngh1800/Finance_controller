@@ -29,6 +29,8 @@ interface Tier {
   readonly name: string;
   readonly rule: string;
   readonly note: string;
+  /** Whether the engine acts on this evidence alone or asks a person first. */
+  readonly outcome: string;
 }
 
 const TIERS: readonly Tier[] = [
@@ -36,21 +38,25 @@ const TIERS: readonly Tier[] = [
     name: 'Exact reference',
     rule: 'normalised reference equal AND amount equal',
     note: 'The strongest evidence there is. Two records agreeing on identity and figure are the same transaction.',
+    outcome: 'Matched automatically',
   },
   {
     name: 'Amount and date',
     rule: 'amount equal, dates within the window',
-    note: 'For records whose references disagree. A processor that rewrites them, or a ledger that never captured one.',
+    note: 'For records whose references disagree. A processor that rewrites them, or a ledger that never captured one. Two unrelated sales can also share a price and a day, so this is a question rather than a match.',
+    outcome: 'Suggested to you',
   },
   {
     name: 'Similar reference',
-    rule: 'similarity ≥ threshold, amount within tolerance',
-    note: 'Absorbs a transposed digit or a dropped prefix. Set high, because a loose reference match is the likeliest route to a wrong pairing.',
+    rule: 'similarity ≥ threshold, amount within tolerance, dates within the window',
+    note: 'Absorbs a transposed digit or a dropped prefix. Consecutive order numbers look just as similar, so any difference in amount is shown and you decide.',
+    outcome: 'Suggested to you',
   },
   {
     name: 'Combined payments',
-    rule: 'bounded subset-sum, at most three records',
-    note: 'One payout settling several sales. Bounded on purpose. A payment split four or more ways is missed rather than searched for, because a miss is the cheaper error.',
+    rule: 'instalments of one reference that add up, or up to three nearby payments that do',
+    note: 'One sale paid in several parts. When every part carries the reference, like ORD-4500-1 and ORD-4500-2, any number of them can match. Without a shared reference the search stops at three.',
+    outcome: 'Automatic if they share a reference, otherwise suggested',
   },
 ];
 
@@ -83,7 +89,8 @@ export default function DocsPage() {
           <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
             Each tier sees only what the previous tiers left unmatched, and every match records the
             tier that claimed it. Because the order runs strongest-first, a confident match can
-            never be displaced by a speculative one.
+            never be displaced by a speculative one. Only agreeing references are matched for you.
+            Anything weaker is a suggestion, and does not count until you accept it.
           </p>
 
           <ol className="mt-5">
@@ -96,6 +103,7 @@ export default function DocsPage() {
                   <h3 className="text-base font-semibold tracking-tight">{tier.name}</h3>
                   <span className="font-mono text-xs text-ink-muted">{tier.rule}</span>
                 </div>
+                <p className="mt-1 text-xs font-medium">{tier.outcome}</p>
                 <p className="prose-measure mt-1.5 text-sm leading-relaxed text-ink-muted">
                   {tier.note}
                 </p>
@@ -107,24 +115,25 @@ export default function DocsPage() {
         <section className="mt-12">
           <SectionHeading>A pairing needs to be mutual</SectionHeading>
           <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
-            Within a tier, two records are paired only when each is the other&rsquo;s <em>sole</em>{' '}
-            candidate. If three records could plausibly match one, none of them is chosen. The
+            Two records are paired, or suggested, only when each is the other&rsquo;s <em>sole</em>{' '}
+            candidate. If three records could plausibly match one, none of them is chosen. The whole
             group becomes a <span className="font-mono text-xs">DUPLICATE_SUSPECTED</span> exception
-            for a person to resolve.
+            for a person to pair by hand.
           </p>
           <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
             There is no tie-breaking anywhere in the engine. That is what makes it deterministic, and
-            it is why false matches are zero rather than merely low. Guessing between two candidates
-            would be right about half the time, and being right half the time is indistinguishable
+            it is half of why wrong automatic matches are zero rather than merely low. The other half
+            is that only agreeing references match without you. Guessing between two candidates would be right about half the time, and being right half the time is indistinguishable
             from being wrong when nobody checks.
           </p>
         </section>
 
         <section className="mt-12">
-          <SectionHeading>What happens to the residue</SectionHeading>
+          <SectionHeading>Same reference, different amount</SectionHeading>
           <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
-            After the four tiers, before anything is declared unmatched, the leftovers are examined
-            once more for records whose references agree but whose amounts do not. Those become one{' '}
+            Records whose references agree but whose amounts do not are the same payment with money
+            missing. They are set aside before any weaker evidence is tried, so a payment that merely
+            costs the same can never take the place of one and hide the gap. Each becomes one{' '}
             <span className="font-mono text-xs">AMOUNT_MISMATCH</span> naming both figures, rather
             than two unrelated orphans.
           </p>
@@ -146,7 +155,7 @@ export default function DocsPage() {
             <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
               The two errors are not symmetric, so the thresholds do not treat them as such. Where a
               bound could reasonably go either way it is set to the stricter option. The engine is
-              allowed to miss about 5% of matches; it is allowed zero false ones.
+              allowed to miss about 5% of discrepancies; it is allowed zero wrong automatic matches.
             </p>
           </Card>
         </section>
