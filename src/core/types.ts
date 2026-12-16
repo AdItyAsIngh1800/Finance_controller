@@ -17,7 +17,14 @@
  */
 
 import type { Minor } from './money';
-import type { Domain, ExceptionType, MatchTier, RecordSide, Severity } from './taxonomy';
+import type {
+  Domain,
+  ExceptionType,
+  MatchStatus,
+  MatchTier,
+  RecordSide,
+  Severity,
+} from './taxonomy';
 
 /**
  * A calendar date in `YYYY-MM-DD` form.
@@ -139,12 +146,41 @@ export interface Match {
   readonly ledgerEntryIds: readonly string[];
   /** Which tier established the match — the basis for explaining it. */
   readonly tier: MatchTier;
+  /**
+   * Whether it counts. The engine never returns `rejected`: a pair someone
+   * turned down is simply not offered again.
+   */
+  readonly status: Exclude<MatchStatus, 'rejected'>;
   /** Signed difference between the two sides; zero for an exact match. */
   readonly amountDeltaMinor: Minor;
   /** Signed difference in days between the two sides; zero when same-day. */
   readonly dayDelta: number;
   /** Engine-generated plain-English account of why these records were paired. */
   readonly rationale: string;
+  /**
+   * The findings to report instead if a person says this match is wrong.
+   *
+   * Worked out here, with the match, so that turning a suggestion down reports
+   * its records straight away and in the engine's own words. Empty for `auto`
+   * matches, which nobody is asked about.
+   */
+  readonly ifRejected: readonly ReconException[];
+}
+
+/**
+ * A person's earlier answer about a match, carried into a new run.
+ *
+ * Names records by {@link recordKey} rather than by id, because uploading a
+ * file again gives every row in it a new id.
+ */
+export interface MatchDecision {
+  /** Keys of the source records the answer was about. */
+  readonly sourceKeys: readonly string[];
+  /** Keys of the ledger entries the answer was about. */
+  readonly ledgerKeys: readonly string[];
+  readonly verdict: 'accepted' | 'rejected';
+  /** How the pair was found when the question was asked. */
+  readonly tier: MatchTier;
 }
 
 /**
@@ -217,11 +253,12 @@ export interface ReconParams {
   /** Minimum normalized-reference similarity, in `[0,1]`, for `FUZZY_REF`. */
   readonly refSimilarityThreshold: number;
   /**
-   * Largest number of source records the engine will combine when searching
+   * Largest number of source records the engine will combine when *searching*
    * for a `PARTIAL_SET`.
    *
    * A deliberate ceiling: subset-sum is exponential, and a payment split more
-   * ways than this is missed rather than searched for.
+   * ways than this is missed rather than searched for. Instalments that share
+   * the ledger entry's reference need no search and are not bound by it.
    *
    * @see docs/EVALUATION.md §6 — known limitations
    */
@@ -230,8 +267,8 @@ export interface ReconParams {
    * Maximum day difference between a ledger entry and a source record for that
    * record to be considered part of a partial set.
    *
-   * Applied only to the date-window fallback; reference-prefix candidates are
-   * accepted regardless of how far apart in time they fall.
+   * Applied only to the date-window search; instalments sharing the ledger
+   * entry's reference are accepted however far apart in time they fall.
    */
   readonly partialSetWindowDays: number;
   /**
@@ -256,13 +293,21 @@ export interface ReconInput {
   readonly ledger: readonly NormalizedRecord[];
   /** Thresholds for this run. */
   readonly params: ReconParams;
+  /**
+   * Earlier answers from a reviewer. Part of the input, so the same records and
+   * the same answers always give the same result.
+   */
+  readonly decisions?: readonly MatchDecision[];
 }
 
 /** Summary counters for a completed run. */
 export interface ReconStats {
   readonly sourceCount: number;
   readonly ledgerCount: number;
+  /** Source records reconciled: matched automatically, or accepted by a person. */
   readonly matchedCount: number;
+  /** Source records in a suggestion nobody has answered yet. */
+  readonly suggestedCount: number;
   readonly exceptionCount: number;
   /**
    * Matched source records as a fraction of all source records, in `[0,1]`.
@@ -272,7 +317,7 @@ export interface ReconStats {
    * alongside the per-type precision and recall in docs/EVALUATION.md §3.
    */
   readonly matchRate: number;
-  /** Count of matches per tier, for the dashboard breakdown. */
+  /** Count of matches per tier, suggestions included. */
   readonly matchesByTier: Readonly<Record<MatchTier, number>>;
   /** Count of exceptions per category. */
   readonly exceptionsByType: Readonly<Partial<Record<ExceptionType, number>>>;
@@ -295,5 +340,12 @@ export interface ReconResult {
   readonly params: ReconParams;
 }
 
-export type { Domain, ExceptionType, MatchTier, RecordSide, Severity } from './taxonomy';
+export type {
+  Domain,
+  ExceptionType,
+  MatchStatus,
+  MatchTier,
+  RecordSide,
+  Severity,
+} from './taxonomy';
 export type { Minor } from './money';

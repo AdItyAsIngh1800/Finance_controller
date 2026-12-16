@@ -41,6 +41,25 @@ export function normalizeRef(raw: string): string {
 }
 
 /**
+ * Lists the references a record could be filed under, most specific first.
+ *
+ * Instalments are labelled by adding to the parent reference, so `ORD-4500-2`
+ * belongs to `ORD-4500`. The parent is found by dropping whole segments, never
+ * characters: `ORD-10` begins with the digits of `ORD-1` and has nothing to do
+ * with it.
+ *
+ * @param raw - The reference exactly as supplied, separators included.
+ * @returns Normalized references, starting with the record's own.
+ *
+ * @example
+ * refLineage('ORD-4500-2'); // ['ORD45002', 'ORD4500', 'ORD']
+ */
+export function refLineage(raw: string): readonly string[] {
+  const segments = raw.toUpperCase().split(/[^A-Z0-9]+/).filter((segment) => segment.length > 0);
+  return segments.map((_, dropped) => segments.slice(0, segments.length - dropped).join(''));
+}
+
+/**
  * Scores how similar two normalized references are, in `[0, 1]`.
  *
  * Uses normalized Levenshtein distance: `1 - distance / length of the longer

@@ -11,11 +11,18 @@
  * because these results are computed deterministically that the Q&A agent
  * explaining them can be trusted.
  *
- * **Matching is mutual-uniqueness only.** A pairing is accepted when exactly one
- * source and exactly one ledger record are candidates for each other. Where
- * several are viable, the engine reports `DUPLICATE_SUSPECTED` rather than
- * choosing — a false match silently hides the discrepancy this system exists to
- * catch, whereas a false exception costs a reviewer thirty seconds.
+ * **Only an agreeing reference reconciles by itself.** Amounts and dates coincide
+ * all the time, so a pair found on those alone is *suggested* and stays out of
+ * the match rate until a person accepts it.
+ *
+ * **The engine never chooses between candidates.** A pairing needs exactly one
+ * record on each side with no rival claim; a contested group is reported whole,
+ * as `DUPLICATE_SUSPECTED`. That is also why the order of rows in a file cannot
+ * change the result.
+ *
+ * Both rules follow from one asymmetry: a false match silently hides the
+ * discrepancy this system exists to catch, whereas a false exception costs a
+ * reviewer thirty seconds.
  *
  * @see docs/ARCHITECTURE.md §1 — AI trust boundaries
  * @see docs/ARCHITECTURE.md §4 — the reconciliation engine
@@ -24,11 +31,13 @@
 
 import { daysBetween } from '../dates';
 import { absMinor, formatMinor, subMinor, sumMinor, toMinor, type Minor } from '../money';
+import { refLineage } from '../refs';
 import { EXCEPTION_SEVERITY, SEVERITY_RANK } from '../taxonomy';
 import type {
   EvidenceLine,
   ExceptionType,
   Match,
+  MatchDecision,
   MatchTier,
   NormalizedRecord,
   ReconException,
@@ -38,17 +47,38 @@ import type {
   SettlementDetail,
 } from '../types';
 import {
-  amountKey,
-  amountsAgree,
-  datesAgree,
   exactRefKey,
   findExactSubsets,
+  linkedGroups,
   partialSetCandidates,
+  recordKey,
+  sameAmountGroups,
+  similarRefGroups,
+  type RecordGroup,
 } from './tiers';
-import { refSimilarity } from '../refs';
 
 /** Records available to a tier, keyed by id, in input order. */
 type Pool = Map<string, NormalizedRecord>;
+
+/** Evidence lines shown for a contested group before the rest are only counted. */
+const MAX_GROUP_EVIDENCE = 20;
+
+/** "1 payment", "3 payments". */
+function counted(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/** Adds a value to the list stored under a key, starting the list if needed. */
+function append<K, V>(lists: Map<K, V[]>, key: K, value: V): void {
+  const list = lists.get(key);
+  if (list === undefined) lists.set(key, [value]);
+  else list.push(value);
+}
+
+/** Sums the amounts of several records. */
+function totalOf(records: readonly NormalizedRecord[]): Minor {
+  return sumMinor(records.map((record) => record.amountMinor));
+}
 
 /**
  * Groups records from both sides under a shared key.
@@ -56,31 +86,72 @@ type Pool = Map<string, NormalizedRecord>;
  * @param sources - Available source records.
  * @param ledgers - Available ledger records.
  * @param keyOf - Key function; records returning `null` are excluded.
- * @returns Groups in first-seen order, so iteration stays deterministic.
+ * @returns Groups with at least one record on each side, in first-seen order.
  */
 function groupBySharedKey(
   sources: Pool,
   ledgers: Pool,
   keyOf: (record: NormalizedRecord) => string | null,
-): Map<string, { sources: NormalizedRecord[]; ledgers: NormalizedRecord[] }> {
+): readonly RecordGroup[] {
   const groups = new Map<string, { sources: NormalizedRecord[]; ledgers: NormalizedRecord[] }>();
-  const ensure = (key: string) => {
-    let group = groups.get(key);
-    if (group === undefined) {
-      group = { sources: [], ledgers: [] };
-      groups.set(key, group);
-    }
-    return group;
+  for (const record of [...sources.values(), ...ledgers.values()]) {
+    const key = keyOf(record);
+    if (key === null) continue;
+    const group = groups.get(key) ?? { sources: [], ledgers: [] };
+    groups.set(key, group);
+    (record.side === 'source' ? group.sources : group.ledgers).push(record);
+  }
+  return [...groups.values()].filter(
+    (group) => group.sources.length > 0 && group.ledgers.length > 0,
+  );
+}
+
+/** Identifies the set of records an answer was about, in any order. */
+function decisionKey(sourceKeys: readonly string[], ledgerKeys: readonly string[]): string {
+  return JSON.stringify([[...sourceKeys].sort(), [...ledgerKeys].sort()]);
+}
+
+/** Builds an exception, deriving severity from the frozen taxonomy. */
+function exceptionOf(
+  type: ExceptionType,
+  sources: readonly NormalizedRecord[],
+  ledgers: readonly NormalizedRecord[],
+  statedReason: string,
+  evidence: readonly EvidenceLine[],
+  suggestedAction?: string,
+): ReconException {
+  return {
+    type,
+    severity: EXCEPTION_SEVERITY[type],
+    sourceRecordIds: sources.map((record) => record.id),
+    ledgerEntryIds: ledgers.map((record) => record.id),
+    statedReason,
+    evidence,
+    ...(suggestedAction === undefined ? {} : { suggestedAction }),
   };
-  for (const record of sources.values()) {
-    const key = keyOf(record);
-    if (key !== null) ensure(key).sources.push(record);
-  }
-  for (const record of ledgers.values()) {
-    const key = keyOf(record);
-    if (key !== null) ensure(key).ledgers.push(record);
-  }
-  return groups;
+}
+
+/** The finding for a record with no counterpart on the other side. */
+function unmatched(record: NormalizedRecord): ReconException {
+  return record.side === 'source'
+    ? exceptionOf(
+        'UNMATCHED_SOURCE',
+        [record],
+        [],
+        `No ledger entry corresponds to ${record.externalRef} for ` +
+          `${formatMinor(record.amountMinor)} dated ${record.date}.`,
+        [{ label: 'Amount', sourceMinor: record.amountMinor }],
+        'Record this transaction in the ledger, or confirm it should not be there.',
+      )
+    : exceptionOf(
+        'UNMATCHED_LEDGER',
+        [],
+        [record],
+        `The external source never confirmed ${record.externalRef} for ` +
+          `${formatMinor(record.amountMinor)} dated ${record.date}.`,
+        [{ label: 'Amount', ledgerMinor: record.amountMinor }],
+        'Confirm whether this transaction actually occurred.',
+      );
 }
 
 /** Builds one evidence line comparing an amount across both sides. */
@@ -165,13 +236,64 @@ function explainMismatch(source: NormalizedRecord, ledger: NormalizedRecord): st
   return generic;
 }
 
+/** The finding for records whose references agree and whose amounts do not. */
+function amountMismatch(
+  sources: readonly NormalizedRecord[],
+  ledgers: readonly NormalizedRecord[],
+): ReconException {
+  const action = 'Confirm which figure is correct before adjusting the ledger.';
+  const [source, ledger] = [sources[0], ledgers[0]];
+  if (source !== undefined && ledger !== undefined && sources.length + ledgers.length === 2) {
+    return exceptionOf(
+      'AMOUNT_MISMATCH',
+      sources,
+      ledgers,
+      explainMismatch(source, ledger),
+      settlementEvidence(source, ledger),
+      action,
+    );
+  }
+  const [sourceTotal, ledgerTotal] = [totalOf(sources), totalOf(ledgers)];
+  return exceptionOf(
+    'AMOUNT_MISMATCH',
+    sources,
+    ledgers,
+    `${source?.externalRef ?? ''} appears on ${counted(sources.length, 'source record', 'source records')} ` +
+      `totalling ${formatMinor(sourceTotal)} and ${counted(ledgers.length, 'ledger entry', 'ledger entries')} ` +
+      `totalling ${formatMinor(ledgerTotal)}, a difference of ` +
+      `${formatMinor(absMinor(subMinor(ledgerTotal, sourceTotal)))}.`,
+    [amountEvidence(sourceTotal, ledgerTotal)],
+    action,
+  );
+}
+
+/** The finding for records that fit each other equally well. */
+function contested(group: RecordGroup, statedReason: string): ReconException {
+  const lines: EvidenceLine[] = [
+    ...group.sources.map((r) => ({ label: r.externalRef, sourceMinor: r.amountMinor })),
+    ...group.ledgers.map((r) => ({ label: r.externalRef, ledgerMinor: r.amountMinor })),
+  ];
+  const hidden = lines.length - MAX_GROUP_EVIDENCE;
+  return exceptionOf(
+    'DUPLICATE_SUSPECTED',
+    group.sources,
+    group.ledgers,
+    statedReason,
+    hidden > 0
+      ? [...lines.slice(0, MAX_GROUP_EVIDENCE), { label: 'Others', note: `${hidden} more records` }]
+      : lines,
+    'Pair them by hand, or confirm whether one was recorded twice.',
+  );
+}
+
 /**
  * Reconciles one dataset.
  *
- * Tiers run strongest-evidence-first, each seeing only what its predecessors
- * left, so a speculative match can never displace a confident one.
+ * Runs strongest evidence first, each step seeing only what the ones before it
+ * left, so a coincidence can never displace an agreeing reference.
  *
- * @param input - The two sides, the domain, and the thresholds to apply.
+ * @param input - The two sides, the domain, the thresholds to apply, and any
+ *   answers a reviewer has already given.
  * @returns Matches, exceptions, and summary statistics.
  *
  * @example
@@ -185,330 +307,350 @@ export function reconcile(input: ReconInput): ReconResult {
 
   const matches: Match[] = [];
   const exceptions: ReconException[] = [];
-  const matchedSourceIds = new Set<string>();
 
-  /** Removes records from circulation so no later tier can reconsider them. */
-  const consume = (sourceIds: readonly string[], ledgerIds: readonly string[]): void => {
-    for (const id of sourceIds) availableSource.delete(id);
-    for (const id of ledgerIds) availableLedger.delete(id);
+  /** Takes records out of circulation so no later step can reconsider them. */
+  const consume = (
+    sources: readonly NormalizedRecord[],
+    ledgers: readonly NormalizedRecord[],
+  ): void => {
+    for (const record of sources) availableSource.delete(record.id);
+    for (const record of ledgers) availableLedger.delete(record.id);
   };
 
-  /** Records a match and marks its participants matched. */
+  /** Records a match and takes its participants out of circulation. */
   const addMatch = (
-    sourceRecords: readonly NormalizedRecord[],
-    ledgerRecords: readonly NormalizedRecord[],
+    status: Match['status'],
+    sources: readonly NormalizedRecord[],
+    ledgers: readonly NormalizedRecord[],
     tier: MatchTier,
     rationale: string,
+    ifRejected: readonly ReconException[] = [...sources, ...ledgers].map(unmatched),
   ): void => {
-    const sourceTotal = sumMinor(sourceRecords.map((record) => record.amountMinor));
-    const ledgerTotal = sumMinor(ledgerRecords.map((record) => record.amountMinor));
-    const firstSource = sourceRecords[0];
-    const firstLedger = ledgerRecords[0];
+    const [source, ledger] = [sources[0], ledgers[0]];
     matches.push({
-      sourceRecordIds: sourceRecords.map((record) => record.id),
-      ledgerEntryIds: ledgerRecords.map((record) => record.id),
+      sourceRecordIds: sources.map((record) => record.id),
+      ledgerEntryIds: ledgers.map((record) => record.id),
       tier,
-      amountDeltaMinor: subMinor(ledgerTotal, sourceTotal),
+      status,
+      amountDeltaMinor: subMinor(totalOf(ledgers), totalOf(sources)),
       dayDelta:
-        firstSource !== undefined && firstLedger !== undefined
-          ? daysBetween(firstLedger.date, firstSource.date)
-          : 0,
+        source !== undefined && ledger !== undefined ? daysBetween(ledger.date, source.date) : 0,
       rationale,
+      ifRejected: status === 'auto' ? [] : ifRejected,
     });
-    for (const record of sourceRecords) matchedSourceIds.add(record.id);
-    consume(
-      sourceRecords.map((record) => record.id),
-      ledgerRecords.map((record) => record.id),
-    );
+    consume(sources, ledgers);
   };
 
-  /** Records an exception, deriving severity from the frozen taxonomy. */
-  const addException = (
-    type: ExceptionType,
-    sourceRecordIds: readonly string[],
-    ledgerEntryIds: readonly string[],
-    statedReason: string,
-    evidence: readonly EvidenceLine[],
-    suggestedAction?: string,
-  ): void => {
-    exceptions.push({
-      type,
-      severity: EXCEPTION_SEVERITY[type],
-      sourceRecordIds,
-      ledgerEntryIds,
-      statedReason,
-      evidence,
-      ...(suggestedAction === undefined ? {} : { suggestedAction }),
-    });
+  /** Reports a group nobody but a person can sort out. */
+  const addContested = (group: RecordGroup, statedReason: string): void => {
+    exceptions.push(contested(group, statedReason));
+    consume(group.sources, group.ledgers);
   };
 
-  /**
-   * Runs one keyed tier.
-   *
-   * Within each key group, a pairing is accepted only when the two records are
-   * each other's sole candidate. Contested groups become `DUPLICATE_SUSPECTED`
-   * and their records are consumed, so an ambiguity is reported once rather
-   * than resurfacing later as a pair of spurious unmatched records.
-   */
-  const runKeyedTier = (
-    tier: MatchTier,
-    keyOf: (record: NormalizedRecord) => string | null,
-    isViable: (source: NormalizedRecord, ledger: NormalizedRecord) => boolean,
-    describe: (source: NormalizedRecord, ledger: NormalizedRecord) => string,
-  ): void => {
-    for (const group of groupBySharedKey(availableSource, availableLedger, keyOf).values()) {
-      const sources = group.sources.filter((record) => availableSource.has(record.id));
-      const ledgers = group.ledgers.filter((record) => availableLedger.has(record.id));
-      if (sources.length === 0 || ledgers.length === 0) continue;
+  // --- Earlier answers -----------------------------------------------------
+  const decisions: readonly MatchDecision[] = input.decisions ?? [];
+  const rejected = new Set(
+    decisions
+      .filter((decision) => decision.verdict === 'rejected')
+      .map((decision) => decisionKey(decision.sourceKeys, decision.ledgerKeys)),
+  );
+  /** Has a person already said these records do not belong together? */
+  const isRuledOut = (
+    sources: readonly NormalizedRecord[],
+    ledgers: readonly NormalizedRecord[],
+  ): boolean =>
+    rejected.size > 0 && rejected.has(decisionKey(sources.map(recordKey), ledgers.map(recordKey)));
+  const isPairRuledOut = (source: NormalizedRecord, ledger: NormalizedRecord): boolean =>
+    isRuledOut([source], [ledger]);
 
-      const viableFor = new Map<string, NormalizedRecord[]>();
-      for (const source of sources) {
-        viableFor.set(
-          source.id,
-          ledgers.filter((ledger) => isViable(source, ledger)),
-        );
-      }
-
-      for (const source of sources) {
-        if (!availableSource.has(source.id)) continue;
-        const candidates = (viableFor.get(source.id) ?? []).filter((ledger) =>
-          availableLedger.has(ledger.id),
-        );
-        if (candidates.length === 0) continue;
-
-        const ledger = candidates[0];
-        if (ledger === undefined) continue;
-
-        // Contested from the source side: several ledger entries are viable.
-        if (candidates.length > 1) {
-          addException(
-            'DUPLICATE_SUSPECTED',
-            [source.id],
-            candidates.map((entry) => entry.id),
-            `${source.externalRef} could correspond to ${candidates.length} different ledger ` +
-              `entries; none can be chosen over the others.`,
-            candidates.map((entry) => amountEvidence(source.amountMinor, entry.amountMinor)),
-            'Confirm which ledger entry this record belongs to.',
-          );
-          consume(
-            [source.id],
-            candidates.map((entry) => entry.id),
-          );
-          continue;
-        }
-
-        // Contested from the ledger side: several source records are viable.
-        const contenders = sources.filter(
-          (other) =>
-            availableSource.has(other.id) &&
-            (viableFor.get(other.id) ?? []).some((entry) => entry.id === ledger.id),
-        );
-        if (contenders.length > 1) {
-          addException(
-            'DUPLICATE_SUSPECTED',
-            contenders.map((record) => record.id),
-            [ledger.id],
-            `${ledger.externalRef} has ${contenders.length} possible source records; ` +
-              `neither copy can be chosen over the other.`,
-            contenders.map((record) => amountEvidence(record.amountMinor, ledger.amountMinor)),
-            'Confirm whether this transaction was recorded twice.',
-          );
-          consume(
-            contenders.map((record) => record.id),
-            [ledger.id],
-          );
-          continue;
-        }
-
-        addMatch([source], [ledger], tier, describe(source, ledger));
-      }
-    }
-  };
-
-  // --- Tier 1: exact reference and exact amount ---------------------------
+  // --- 1. Same reference, same amount, one on each side --------------------
   // Dates are deliberately not consulted. A payout that settled late still
   // reconciles; lateness is reported afterwards as an advisory.
-  runKeyedTier(
-    'EXACT_REF',
-    exactRefKey,
-    () => true,
-    (source) => `Reference ${source.externalRef} and amount match exactly.`,
-  );
-
-  // --- Tier 2: exact amount within the date window ------------------------
-  runKeyedTier(
-    'EXACT_AMOUNT_DATE',
-    amountKey,
-    (source, ledger) => datesAgree(source.date, ledger.date, params),
-    (source, ledger) =>
-      `Amounts match exactly and the dates are ${Math.abs(
-        daysBetween(ledger.date, source.date),
-      )} day(s) apart, inside the ±${params.dateWindowDays} day window.`,
-  );
-
-  // --- Tier 3: fuzzy reference within amount tolerance --------------------
-  // No exact key exists, so this compares remaining records pairwise. The pool
-  // is small by this point because the exact tiers have already claimed most of
-  // it.
-  for (const source of [...availableSource.values()]) {
-    if (!availableSource.has(source.id)) continue;
-    const scored = [...availableLedger.values()]
-      .filter(
-        (ledger) =>
-          amountsAgree(source.amountMinor, ledger.amountMinor, params) &&
-          refSimilarity(source.normalizedRef, ledger.normalizedRef) >=
-            params.refSimilarityThreshold,
-      )
-      .map((ledger) => ({
-        ledger,
-        similarity: refSimilarity(source.normalizedRef, ledger.normalizedRef),
-      }));
-
-    if (scored.length === 0) continue;
-    if (scored.length > 1) {
-      addException(
-        'DUPLICATE_SUSPECTED',
-        [source.id],
-        scored.map((entry) => entry.ledger.id),
-        `${source.externalRef} resembles ${scored.length} ledger references equally well; ` +
-          `none can be chosen over the others.`,
-        scored.map((entry) => amountEvidence(source.amountMinor, entry.ledger.amountMinor)),
-        'Confirm which ledger entry this record belongs to.',
+  const matchExactPairs = (): void => {
+    for (const { sources, ledgers } of groupBySharedKey(
+      availableSource,
+      availableLedger,
+      exactRefKey,
+    )) {
+      const source = sources[0];
+      if (source === undefined || sources.length > 1 || ledgers.length > 1) continue;
+      addMatch(
+        'auto',
+        sources,
+        ledgers,
+        'EXACT_REF',
+        `Reference ${source.externalRef} and amount match exactly.`,
       );
-      consume(
-        [source.id],
-        scored.map((entry) => entry.ledger.id),
-      );
-      continue;
     }
+  };
+  matchExactPairs();
 
-    const best = scored[0];
-    if (best === undefined) continue;
-    addMatch(
-      [source],
-      [best.ledger],
-      'FUZZY_REF',
-      `Reference ${source.externalRef} resembles ${best.ledger.externalRef} ` +
-        `(${(best.similarity * 100).toFixed(0)}% similar) and the amounts agree within tolerance.`,
+  // --- 2. Pairs a person has already confirmed -----------------------------
+  // After the exact pairs, so an old answer cannot take a record whose proper
+  // counterpart has since turned up. Before everything else, so it stands even
+  // if a new file makes the same records look ambiguous.
+  if (decisions.some((decision) => decision.verdict === 'accepted')) {
+    /** Available records by key; `null` where two rows are indistinguishable. */
+    const indexOf = (pool: Pool): Map<string, NormalizedRecord | null> => {
+      const index = new Map<string, NormalizedRecord | null>();
+      for (const record of pool.values()) {
+        const key = recordKey(record);
+        index.set(key, index.has(key) ? null : record);
+      }
+      return index;
+    };
+    const [sourceByKey, ledgerByKey] = [indexOf(availableSource), indexOf(availableLedger)];
+    for (const decision of decisions) {
+      if (decision.verdict !== 'accepted') continue;
+      const sources = decision.sourceKeys.map((key) => sourceByKey.get(key));
+      const ledgers = decision.ledgerKeys.map((key) => ledgerByKey.get(key));
+      const isFree = (pool: Pool) => (record: NormalizedRecord | null | undefined) =>
+        record !== null && record !== undefined && pool.has(record.id);
+      // Any record changed, gone, taken or indistinguishable: ask again.
+      if (!sources.every(isFree(availableSource)) || !ledgers.every(isFree(availableLedger))) {
+        continue;
+      }
+      addMatch(
+        'accepted',
+        sources as NormalizedRecord[],
+        ledgers as NormalizedRecord[],
+        decision.tier,
+        decision.tier === 'MANUAL'
+          ? 'Paired by hand in an earlier run.'
+          : 'Confirmed by a person in an earlier run.',
+      );
+    }
+    // Pairing one of two copies by hand can leave the other with one candidate.
+    matchExactPairs();
+  }
+
+  // --- 3. Same reference and amount, several copies ------------------------
+  for (const group of groupBySharedKey(availableSource, availableLedger, exactRefKey)) {
+    const record = group.sources[0];
+    if (record === undefined) continue;
+    addContested(
+      group,
+      `${record.externalRef} for ${formatMinor(record.amountMinor)} appears ` +
+        `${counted(group.sources.length, 'time', 'times')} in the source and ` +
+        `${counted(group.ledgers.length, 'time', 'times')} in the ledger, so it is not clear ` +
+        `which belongs to which.`,
     );
   }
 
-  // --- Tier 4: bounded partial sets ---------------------------------------
-  for (const ledger of [...availableLedger.values()]) {
-    if (!availableLedger.has(ledger.id)) continue;
-    const candidates = partialSetCandidates(ledger, [...availableSource.values()], params);
-    if (candidates.length < 2) continue;
-
-    const subsets = findExactSubsets(candidates, ledger.amountMinor, params);
-    if (subsets.length === 0) continue;
-
-    // Several distinct sets summing to the same target is an ambiguity, not a
-    // menu to choose from.
-    if (subsets.length > 1) {
-      const involved = [...new Set(subsets.flat().map((record) => record.id))];
-      addException(
-        'DUPLICATE_SUSPECTED',
-        involved,
-        [ledger.id],
-        `${ledger.externalRef} can be satisfied by ${subsets.length} different combinations of ` +
-          `source records; none can be chosen over the others.`,
-        [amountEvidence(toMinor(0n), ledger.amountMinor)],
-        'Confirm which records make up this payment.',
-      );
-      consume(involved, [ledger.id]);
-      continue;
-    }
-
-    const set = subsets[0];
-    if (set === undefined || set.length < 2) continue;
-    addMatch(
-      set,
-      [ledger],
-      'PARTIAL_SET',
-      `${set.length} source records together total ${formatMinor(ledger.amountMinor)}, ` +
-        `matching this ledger entry exactly.`,
-    );
-    addException(
-      'PARTIAL_PAYMENT',
-      set.map((record) => record.id),
-      [ledger.id],
-      `${ledger.externalRef} was satisfied by ${set.length} separate payments totalling ` +
-        `${formatMinor(ledger.amountMinor)}.`,
-      set.map((record) => ({
-        label: record.externalRef,
-        sourceMinor: record.amountMinor,
-      })),
-    );
-  }
-
-  // --- Residue analysis: reference agrees, amount does not ----------------
-  // Without this step a mismatched pair would be reported as two unrelated
-  // unmatched records, losing the very information that makes it actionable.
-  const ledgerByRef = new Map<string, NormalizedRecord[]>();
+  // --- 4. Instalments of one reference that add up --------------------------
+  // The shared reference names the set, so nothing is searched for and neither
+  // its size nor how far apart the instalments fell matters.
+  const ledgersByRef = new Map<string, NormalizedRecord[]>();
   for (const ledger of availableLedger.values()) {
     if (ledger.normalizedRef.length === 0) continue;
-    const bucket = ledgerByRef.get(ledger.normalizedRef);
-    if (bucket === undefined) ledgerByRef.set(ledger.normalizedRef, [ledger]);
-    else bucket.push(ledger);
+    append(ledgersByRef, ledger.normalizedRef, ledger);
   }
-
-  for (const source of [...availableSource.values()]) {
-    if (!availableSource.has(source.id)) continue;
-    const candidates = (ledgerByRef.get(source.normalizedRef) ?? []).filter((ledger) =>
-      availableLedger.has(ledger.id),
-    );
-    const ledger = candidates[0];
-    if (candidates.length !== 1 || ledger === undefined) continue;
-
-    addException(
-      'AMOUNT_MISMATCH',
-      [source.id],
-      [ledger.id],
-      explainMismatch(source, ledger),
-      input.domain === 'settlement'
-        ? settlementEvidence(source, ledger)
-        : [amountEvidence(source.amountMinor, ledger.amountMinor)],
-      'Confirm which figure is correct before adjusting the ledger.',
-    );
-    consume([source.id], [ledger.id]);
-  }
-
-  // --- Residue: genuinely unmatched ---------------------------------------
+  const instalmentsOf = new Map<string, NormalizedRecord[]>();
   for (const source of availableSource.values()) {
-    addException(
-      'UNMATCHED_SOURCE',
-      [source.id],
-      [],
-      `No ledger entry corresponds to ${source.externalRef} for ` +
-        `${formatMinor(source.amountMinor)} dated ${source.date}.`,
-      [{ label: 'Amount', sourceMinor: source.amountMinor }],
-      'Record this transaction in the ledger, or confirm it should not be there.',
+    const parent = refLineage(source.externalRef).find((ref) => ledgersByRef.has(ref));
+    if (parent === undefined) continue;
+    append(instalmentsOf, parent, source);
+  }
+  for (const [ref, instalments] of instalmentsOf) {
+    const ledgers = ledgersByRef.get(ref) ?? [];
+    const ledger = ledgers[0];
+    if (ledger === undefined || ledgers.length > 1 || instalments.length < 2) continue;
+    if (totalOf(instalments) !== ledger.amountMinor) continue;
+    addMatch(
+      'auto',
+      instalments,
+      [ledger],
+      'PARTIAL_SET',
+      `${instalments.length} source records together total ${formatMinor(ledger.amountMinor)}, ` +
+        `matching this ledger entry exactly.`,
+    );
+    exceptions.push(
+      exceptionOf(
+        'PARTIAL_PAYMENT',
+        instalments,
+        [ledger],
+        `${ledger.externalRef} was satisfied by ${instalments.length} separate payments totalling ` +
+          `${formatMinor(ledger.amountMinor)}.`,
+        instalments.map((record) => ({
+          label: record.externalRef,
+          sourceMinor: record.amountMinor,
+        })),
+      ),
     );
   }
-  for (const ledger of availableLedger.values()) {
-    addException(
-      'UNMATCHED_LEDGER',
-      [],
-      [ledger.id],
-      `The external source never confirmed ${ledger.externalRef} for ` +
-        `${formatMinor(ledger.amountMinor)} dated ${ledger.date}.`,
-      [{ label: 'Amount', ledgerMinor: ledger.amountMinor }],
-      'Confirm whether this transaction actually occurred.',
+
+  // --- 5 and 6. Same reference, different amount ---------------------------
+  // Before any step that ignores references. Otherwise an unrelated record that
+  // happens to equal the wrong amount claims it, and the mismatch is never seen.
+  for (const group of groupBySharedKey(availableSource, availableLedger, (record) =>
+    record.normalizedRef.length === 0 ? null : record.normalizedRef,
+  )) {
+    const { sources, ledgers } = group;
+    const source = sources[0];
+    if (source === undefined) continue;
+    const gap = absMinor(subMinor(totalOf(ledgers), totalOf(sources)));
+    const isPair = sources.length === 1 && ledgers.length === 1;
+
+    if (gap === 0n) {
+      addContested(
+        group,
+        `${source.externalRef} covers ${counted(sources.length, 'source record', 'source records')} and ` +
+          `${counted(ledgers.length, 'ledger entry', 'ledger entries')} with the same total but ` +
+          `different amounts, so it is not clear which belongs to which.`,
+      );
+      continue;
+    }
+    const finding = amountMismatch(sources, ledgers);
+    if (isPair && gap <= params.amountToleranceFloorMinor && !isRuledOut(sources, ledgers)) {
+      addMatch(
+        'suggested',
+        sources,
+        ledgers,
+        'FUZZY_REF',
+        `Reference ${source.externalRef} matches exactly, but the amounts are ` +
+          `${formatMinor(gap)} apart, which may be rounding.`,
+        [finding],
+      );
+      continue;
+    }
+    exceptions.push(finding);
+    consume(sources, ledgers);
+  }
+
+  // --- 7. Same amount, close dates -----------------------------------------
+  for (const group of sameAmountGroups(
+    [...availableSource.values()],
+    [...availableLedger.values()],
+    params,
+    isPairRuledOut,
+  )) {
+    const [source, ledger] = [group.sources[0], group.ledgers[0]];
+    if (source === undefined || ledger === undefined) continue;
+    if (group.sources.length > 1 || group.ledgers.length > 1) {
+      addContested(
+        group,
+        `${counted(group.sources.length, 'source record', 'source records')} and ` +
+          `${counted(group.ledgers.length, 'ledger entry', 'ledger entries')} share the amount ` +
+          `${formatMinor(source.amountMinor)} on nearby dates, and nothing else says which ` +
+          `belongs to which.`,
+      );
+      continue;
+    }
+    const days = Math.abs(daysBetween(ledger.date, source.date));
+    addMatch(
+      'suggested',
+      [source],
+      [ledger],
+      'EXACT_AMOUNT_DATE',
+      `The amounts are equal and the dates are ${days === 0 ? 'the same' : `${counted(days, 'day', 'days')} apart`}, ` +
+        `but the references ${source.externalRef} and ${ledger.externalRef} do not agree.`,
     );
+  }
+
+  // --- 8. Similar reference, close amount, close dates ---------------------
+  for (const group of similarRefGroups(
+    [...availableSource.values()],
+    [...availableLedger.values()],
+    params,
+    isPairRuledOut,
+  )) {
+    const [source, ledger] = [group.sources[0], group.ledgers[0]];
+    if (source === undefined || ledger === undefined) continue;
+    if (group.sources.length > 1 || group.ledgers.length > 1) {
+      addContested(
+        group,
+        `${counted(group.sources.length, 'source record', 'source records')} and ` +
+          `${counted(group.ledgers.length, 'ledger entry', 'ledger entries')} have similar ` +
+          `references and close amounts, including ${source.externalRef} and ` +
+          `${ledger.externalRef}, so it is not clear which belongs to which.`,
+      );
+      continue;
+    }
+    const gap = absMinor(subMinor(ledger.amountMinor, source.amountMinor));
+    addMatch(
+      'suggested',
+      [source],
+      [ledger],
+      'FUZZY_REF',
+      `Reference ${source.externalRef} resembles ${ledger.externalRef}, and the amounts are ` +
+        `${formatMinor(gap)} apart.`,
+    );
+  }
+
+  // --- 9. Nearby payments that add up --------------------------------------
+  // Every answer is worked out before any is used. Taking them one ledger entry
+  // at a time would let an early entry use up a payment a later one needed.
+  const sourcesByDate = new Map<string, NormalizedRecord[]>();
+  for (const source of availableSource.values()) {
+    append(sourcesByDate, source.date, source);
+  }
+  const setsFor = new Map<NormalizedRecord, (readonly NormalizedRecord[])[]>();
+  const ledgersUsing = new Map<NormalizedRecord, NormalizedRecord[]>();
+  for (const ledger of availableLedger.values()) {
+    const instalments = (instalmentsOf.get(ledger.normalizedRef) ?? []).filter((record) =>
+      availableSource.has(record.id),
+    );
+    const candidates =
+      instalments.length >= 2 && instalments.length <= params.maxPartialCandidates
+        ? instalments
+        : partialSetCandidates(ledger, sourcesByDate, params);
+    const sets = findExactSubsets(candidates, ledger.amountMinor, params).filter(
+      (set) => !isRuledOut(set, [ledger]),
+    );
+    if (sets.length === 0) continue;
+    setsFor.set(ledger, [...sets]);
+    for (const source of new Set(sets.flat())) append(ledgersUsing, source, ledger);
+  }
+  for (const group of linkedGroups(ledgersUsing.keys(), (record) =>
+    record.side === 'source'
+      ? (ledgersUsing.get(record) ?? [])
+      : (setsFor.get(record) ?? []).flat(),
+  )) {
+    const ledger = group.ledgers[0];
+    const sets = group.ledgers.flatMap((entry) => setsFor.get(entry) ?? []);
+    if (ledger === undefined) continue;
+    if (sets.length > 1) {
+      addContested(
+        group,
+        `${counted(group.ledgers.length, 'ledger entry', 'ledger entries')}, including ` +
+          `${ledger.externalRef}, can be made up in ${sets.length} different ways from nearby ` +
+          `payments, so it is not clear which is right.`,
+      );
+      continue;
+    }
+    addMatch(
+      'suggested',
+      group.sources,
+      [ledger],
+      'PARTIAL_SET',
+      `${group.sources.length} payments near this date add up to exactly ` +
+        `${formatMinor(ledger.amountMinor)}, but their references do not say they belong to ` +
+        `${ledger.externalRef}.`,
+    );
+  }
+
+  // --- 10. Genuinely unmatched ---------------------------------------------
+  for (const record of [...availableSource.values(), ...availableLedger.values()]) {
+    exceptions.push(unmatched(record));
   }
 
   // --- Advisory: timing ----------------------------------------------------
-  // Raised against completed matches: the money is accounted for, it simply
-  // moved on a different day. This is why the exception is low severity.
+  // Raised against automatic matches: the money is accounted for, it simply
+  // moved on a different day. This is why the exception is low severity. A
+  // person accepting a suggestion has already seen both dates.
+  const sourceById = new Map(input.source.map((record) => [record.id, record]));
+  const ledgerById = new Map(input.ledger.map((record) => [record.id, record]));
   for (const match of matches) {
-    if (Math.abs(match.dayDelta) <= params.dateWindowDays) continue;
-    addException(
-      'TIMING_DIFFERENCE',
-      match.sourceRecordIds,
-      match.ledgerEntryIds,
-      `Settled ${Math.abs(match.dayDelta)} days ${match.dayDelta > 0 ? 'after' : 'before'} the ` +
-        `ledger date, outside the ±${params.dateWindowDays} day window.`,
-      [{ label: 'Day difference', note: `${match.dayDelta} days` }],
+    if (match.status !== 'auto' || Math.abs(match.dayDelta) <= params.dateWindowDays) continue;
+    exceptions.push(
+      exceptionOf(
+        'TIMING_DIFFERENCE',
+        match.sourceRecordIds.flatMap((id) => sourceById.get(id) ?? []),
+        match.ledgerEntryIds.flatMap((id) => ledgerById.get(id) ?? []),
+        `Settled ${Math.abs(match.dayDelta)} days ${match.dayDelta > 0 ? 'after' : 'before'} the ` +
+          `ledger date, outside the ±${params.dateWindowDays} day window.`,
+        [{ label: 'Day difference', note: `${match.dayDelta} days` }],
+      ),
     );
   }
 
@@ -524,25 +666,27 @@ export function reconcile(input: ReconInput): ReconResult {
         detail.chargebacksMinor,
       );
       if (implied === detail.netMinor) continue;
-      addException(
-        'FEE_VARIANCE',
-        [record.id],
-        [],
-        `${record.externalRef}: stated net of ${formatMinor(detail.netMinor)} does not equal ` +
-          `gross minus fees, refunds and chargebacks, which comes to ${formatMinor(implied)}.`,
-        [
-          { label: 'Gross', sourceMinor: detail.grossMinor },
-          { label: 'Fees', sourceMinor: detail.feesMinor },
-          { label: 'Refunds', sourceMinor: detail.refundsMinor },
-          { label: 'Chargebacks', sourceMinor: detail.chargebacksMinor },
-          { label: 'Stated net', sourceMinor: detail.netMinor },
-          {
-            label: 'Implied net',
-            sourceMinor: implied,
-            note: `differs by ${formatMinor(absMinor(subMinor(detail.netMinor, implied)))}`,
-          },
-        ],
-        'Check the fee schedule applied to this payout.',
+      exceptions.push(
+        exceptionOf(
+          'FEE_VARIANCE',
+          [record],
+          [],
+          `${record.externalRef}: stated net of ${formatMinor(detail.netMinor)} does not equal ` +
+            `gross minus fees, refunds and chargebacks, which comes to ${formatMinor(implied)}.`,
+          [
+            { label: 'Gross', sourceMinor: detail.grossMinor },
+            { label: 'Fees', sourceMinor: detail.feesMinor },
+            { label: 'Refunds', sourceMinor: detail.refundsMinor },
+            { label: 'Chargebacks', sourceMinor: detail.chargebacksMinor },
+            { label: 'Stated net', sourceMinor: detail.netMinor },
+            {
+              label: 'Implied net',
+              sourceMinor: implied,
+              note: `differs by ${formatMinor(absMinor(subMinor(detail.netMinor, implied)))}`,
+            },
+          ],
+          'Check the fee schedule applied to this payout.',
+        ),
       );
     }
   }
@@ -572,8 +716,16 @@ export function reconcile(input: ReconInput): ReconResult {
     EXACT_AMOUNT_DATE: 0,
     FUZZY_REF: 0,
     PARTIAL_SET: 0,
+    MANUAL: 0,
   };
-  for (const match of matches) matchesByTier[match.tier] += 1;
+  let matchedCount = 0;
+  let suggestedCount = 0;
+  for (const match of matches) {
+    matchesByTier[match.tier] += 1;
+    // Every record is in at most one match, so these never double-count.
+    if (match.status === 'suggested') suggestedCount += match.sourceRecordIds.length;
+    else matchedCount += match.sourceRecordIds.length;
+  }
 
   const exceptionsByType: Partial<Record<ExceptionType, number>> = {};
   for (const exception of exceptions) {
@@ -583,9 +735,10 @@ export function reconcile(input: ReconInput): ReconResult {
   const stats: ReconStats = {
     sourceCount: input.source.length,
     ledgerCount: input.ledger.length,
-    matchedCount: matchedSourceIds.size,
+    matchedCount,
+    suggestedCount,
     exceptionCount: exceptions.length,
-    matchRate: input.source.length === 0 ? 0 : matchedSourceIds.size / input.source.length,
+    matchRate: input.source.length === 0 ? 0 : matchedCount / input.source.length,
     matchesByTier,
     exceptionsByType,
   };

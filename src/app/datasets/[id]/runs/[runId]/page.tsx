@@ -31,6 +31,7 @@ const TIER_LABELS: Readonly<Record<MatchTier, string>> = {
   EXACT_AMOUNT_DATE: 'Amount and date',
   FUZZY_REF: 'Similar reference',
   PARTIAL_SET: 'Combined payments',
+  MANUAL: 'Paired by hand',
 };
 
 /** An exception row as stored. */

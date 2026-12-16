@@ -50,8 +50,10 @@ export const MATCH_TIERS = [
   'EXACT_AMOUNT_DATE',
   /** Reference similarity above threshold, amount within tolerance. */
   'FUZZY_REF',
-  /** A bounded subset of source records sums to one ledger entry. */
+  /** Several source records sum to one ledger entry. */
   'PARTIAL_SET',
+  /** A person paired them. The engine never produces this one by itself. */
+  'MANUAL',
 ] as const;
 export type MatchTier = (typeof MATCH_TIERS)[number];
 
@@ -65,7 +67,26 @@ export const MATCH_TIER_RANK: Readonly<Record<MatchTier, number>> = {
   EXACT_AMOUNT_DATE: 1,
   FUZZY_REF: 2,
   PARTIAL_SET: 3,
+  MANUAL: 4,
 } as const;
+
+/**
+ * Whether a match counts as reconciled, and on whose word.
+ *
+ * - `auto` — the references agree, so the engine matched it alone
+ * - `suggested` — it looks right, and a person has not answered yet
+ * - `accepted` — a person confirmed it
+ * - `rejected` — a person said no; its records are unmatched again
+ *
+ * Only `auto` and `accepted` count toward the match rate. Amounts and dates
+ * coincide too easily for anything weaker than a reference to be settled
+ * without someone looking.
+ *
+ * @see docs/ARCHITECTURE.md §4
+ */
+export const MATCH_STATUSES = ['auto', 'suggested', 'accepted', 'rejected'] as const;
+
+export type MatchStatus = (typeof MATCH_STATUSES)[number];
 
 /**
  * The frozen exception taxonomy.

@@ -122,6 +122,33 @@ export interface VarianceCounts {
   readonly typoRef: number;
 }
 
+/**
+ * How many traps to set: records that look like a match and are not.
+ *
+ * The suite once contained none, which made "zero false matches" true of the
+ * fixtures and untrue of the engine. Each kind here is one it got wrong.
+ *
+ * @see docs/EVALUATION.md §5
+ */
+export interface LookalikeCounts {
+  /**
+   * An unmatched source and an unrelated unmatched ledger entry sharing an
+   * amount and a date. Uses two pairs and plants two discrepancies.
+   */
+  readonly sameAmountSameDay: number;
+  /**
+   * A genuine amount mismatch, beside an unrelated ledger entry that happens to
+   * equal the wrong amount. Pairing those two hides the mismatch. Uses two pairs
+   * and plants two discrepancies.
+   */
+  readonly mismatchDecoy: number;
+  /**
+   * Three payments of one price on one day, filed under three voucher numbers,
+   * so nothing says which is which. Uses three pairs and plants one discrepancy.
+   */
+  readonly samePriceGroup: number;
+}
+
 /** Options controlling dataset generation. */
 export interface GenerateOptions {
   /** Seed for the deterministic generator. */
@@ -134,4 +161,6 @@ export interface GenerateOptions {
   readonly startDate: string;
   /** How many clean pairs receive reference variance. */
   readonly variance: VarianceCounts;
+  /** How many lookalikes to plant. */
+  readonly lookalikes: LookalikeCounts;
 }

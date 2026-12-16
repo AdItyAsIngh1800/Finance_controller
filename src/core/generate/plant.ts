@@ -18,7 +18,12 @@ import { addDays } from '../dates';
 import { subMinor, sumMinor, toMinor } from '../money';
 import { normalizeRef } from '../refs';
 import type { NormalizedRecord } from '../types';
-import type { PlantCounts, PlantedDiscrepancy, VarianceCounts } from './manifest';
+import type {
+  LookalikeCounts,
+  PlantCounts,
+  PlantedDiscrepancy,
+  VarianceCounts,
+} from './manifest';
 import type { Rng } from './random';
 
 /**
@@ -314,4 +319,124 @@ export function applyReferenceVariance(
       },
     ];
   }
+}
+
+/**
+ * Plants records that resemble a match but are not one.
+ *
+ * Run last, after every other mutation, so adding these left the rest of each
+ * dataset exactly as it was.
+ *
+ * @param pairs - Pairs to mutate.
+ * @param counts - How many of each trap to set.
+ * @param nextIndex - Allocator yielding distinct, unclaimed pair indices.
+ * @returns The planted discrepancies, in planting order.
+ */
+export function plantLookalikes(
+  pairs: WorkingPair[],
+  counts: LookalikeCounts,
+  nextIndex: () => number,
+): PlantedDiscrepancy[] {
+  const planted: PlantedDiscrepancy[] = [];
+
+  /** Claims a pair whose source record is dropped, leaving a lone ledger entry. */
+  const loneLedgerLike = (model: NormalizedRecord): NormalizedRecord => {
+    const pair = at(pairs, nextIndex());
+    const entry: NormalizedRecord = {
+      ...at(pair.ledgerRecords, 0),
+      amountMinor: model.amountMinor,
+      detail: model.detail,
+      date: model.date,
+    };
+    pair.sourceRecords = [];
+    pair.ledgerRecords = [entry];
+    pair.clean = false;
+    return entry;
+  };
+
+  for (let n = 0; n < counts.sameAmountSameDay; n += 1) {
+    const pair = at(pairs, nextIndex());
+    const source = at(pair.sourceRecords, 0);
+    pair.ledgerRecords = [];
+    pair.clean = false;
+    const stranger = loneLedgerLike(source);
+    planted.push(
+      {
+        id: `planted-lookalike-source-${n}`,
+        type: 'UNMATCHED_SOURCE',
+        sourceRecordIds: [source.id],
+        ledgerEntryIds: [],
+        expectsMatch: false,
+        note: `Shares its amount and date with ${stranger.externalRef}, which is unrelated.`,
+      },
+      {
+        id: `planted-lookalike-ledger-${n}`,
+        type: 'UNMATCHED_LEDGER',
+        sourceRecordIds: [],
+        ledgerEntryIds: [stranger.id],
+        expectsMatch: false,
+        note: `Shares its amount and date with ${source.externalRef}, which is unrelated.`,
+      },
+    );
+  }
+
+  for (let n = 0; n < counts.mismatchDecoy; n += 1) {
+    const pair = at(pairs, nextIndex());
+    const ledger = at(pair.ledgerRecords, 0);
+    const SHORTFALL = toMinor(10_000n); // ₹100.00, far beyond tolerance
+    const source: NormalizedRecord = {
+      ...at(pair.sourceRecords, 0),
+      amountMinor: subMinor(ledger.amountMinor, SHORTFALL),
+    };
+    pair.sourceRecords = [source];
+    pair.clean = false;
+    const decoy = loneLedgerLike(source);
+    planted.push(
+      {
+        id: `planted-decoyed-mismatch-${n}`,
+        type: 'AMOUNT_MISMATCH',
+        sourceRecordIds: [source.id],
+        ledgerEntryIds: [ledger.id],
+        expectsMatch: false,
+        note: `₹100.00 short, and ${decoy.externalRef} equals the short amount by coincidence.`,
+      },
+      {
+        id: `planted-decoy-${n}`,
+        type: 'UNMATCHED_LEDGER',
+        sourceRecordIds: [],
+        ledgerEntryIds: [decoy.id],
+        expectsMatch: false,
+        note: `Equals the short amount on ${source.externalRef} by coincidence.`,
+      },
+    );
+  }
+
+  for (let n = 0; n < counts.samePriceGroup; n += 1) {
+    const members = [nextIndex(), nextIndex(), nextIndex()].map((index) => at(pairs, index));
+    const model = at(at(members, 0).sourceRecords, 0);
+    members.forEach((pair, position) => {
+      const voucherRef = `VCH-${String(95_000 + n * 3 + position)}`;
+      const shared = { amountMinor: model.amountMinor, detail: model.detail, date: model.date };
+      pair.sourceRecords = [{ ...at(pair.sourceRecords, 0), ...shared }];
+      pair.ledgerRecords = [
+        {
+          ...at(pair.ledgerRecords, 0),
+          ...shared,
+          externalRef: voucherRef,
+          normalizedRef: normalizeRef(voucherRef),
+        },
+      ];
+      pair.clean = false;
+    });
+    planted.push({
+      id: `planted-same-price-${n}`,
+      type: 'DUPLICATE_SUSPECTED',
+      sourceRecordIds: members.map((pair) => at(pair.sourceRecords, 0).id),
+      ledgerEntryIds: members.map((pair) => at(pair.ledgerRecords, 0).id),
+      expectsMatch: false,
+      note: 'Three payments of one price on one day against three voucher numbers.',
+    });
+  }
+
+  return planted;
 }

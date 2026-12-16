@@ -38,6 +38,7 @@ function runCase(edgeCase: EdgeCase): {
   ledger: AdapterResult;
   counts: Readonly<Record<ExceptionType, number>>;
   matchCount: number;
+  suggestionCount: number;
 } {
   const parse = edgeCase.domain === 'bank' ? parseBankCsv : parseSettlementCsv;
   const source = parse(edgeCase.sourceCsv, 'source');
@@ -59,11 +60,18 @@ function runCase(edgeCase: EdgeCase): {
     ]),
   ) as Record<ExceptionType, number>;
 
-  return { source, ledger, counts, matchCount: result.matches.length };
+  const suggestionCount = result.matches.filter((match) => match.status === 'suggested').length;
+  return {
+    source,
+    ledger,
+    counts,
+    matchCount: result.matches.length - suggestionCount,
+    suggestionCount,
+  };
 }
 
 describe.each(EDGE_CASES)('$category: $name', (edgeCase) => {
-  const { source, ledger, counts, matchCount } = runCase(edgeCase);
+  const { source, ledger, counts, matchCount, suggestionCount } = runCase(edgeCase);
 
   it('parses the stated number of records and errors', () => {
     expect({
@@ -92,8 +100,9 @@ describe.each(EDGE_CASES)('$category: $name', (edgeCase) => {
     const expected = Object.fromEntries(
       EXCEPTION_TYPES.map((type) => [type, edgeCase.expect.exceptions[type] ?? 0]),
     );
-    expect({ matches: matchCount, ...counts }).toEqual({
+    expect({ matches: matchCount, suggestions: suggestionCount, ...counts }).toEqual({
       matches: edgeCase.expect.matches,
+      suggestions: edgeCase.expect.suggestions ?? 0,
       ...expected,
     });
   });

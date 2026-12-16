@@ -21,15 +21,22 @@ export interface TypeScore {
   readonly planted: number;
   /** How many the engine reported. */
   readonly reported: number;
-  /** How many reported items correspond to a planted one. */
+  /** How many planted items the engine reported as this type. */
   readonly correct: number;
+  /**
+   * Planted items not reported, but held in a suggestion a person must answer.
+   *
+   * Kept apart from {@link correct} because the engine did not name the problem.
+   * It did not hide it either: turning the suggestion down reports it.
+   */
+  readonly inSuggestion: number;
   /** `correct / reported`, or `1` when nothing was reported and nothing planted. */
   readonly precision: number;
-  /** `correct / planted`, or `1` when nothing was planted. */
+  /** Share of planted items put in front of a person, either way. */
   readonly recall: number;
 }
 
-/** A pairing the engine made that ground truth says should not exist. */
+/** A pairing the engine made by itself that ground truth says should not exist. */
 export interface FalseMatch {
   readonly sourceRecordId: string;
   readonly ledgerEntryId: string;
@@ -48,6 +55,11 @@ export interface ReconScore {
    * @see docs/EVALUATION.md §3.3
    */
   readonly falseMatches: readonly FalseMatch[];
+  /**
+   * How the suggestions turned out. Wrong ones are expected, and are why a
+   * person is asked: two unrelated records can share an amount and a date.
+   */
+  readonly suggestions: { readonly right: number; readonly wrong: number };
   /** Headline match rate — reported for context, not as a correctness measure. */
   readonly matchRate: number;
   /** Lowest recall across all types that had anything planted. */
@@ -96,6 +108,17 @@ export function scoreAgainstGroundTruth(
       ),
     );
 
+    const inSuggestion = planted.filter(
+      (item) =>
+        !foundPlanted.includes(item) &&
+        result.matches.some(
+          (match) =>
+            match.status === 'suggested' &&
+            (overlaps(match.sourceRecordIds, item.sourceRecordIds) ||
+              overlaps(match.ledgerEntryIds, item.ledgerEntryIds)),
+        ),
+    ).length;
+
     // Precision: reported items that correspond to something planted.
     const justifiedReports = reported.filter((exception) =>
       planted.some(
@@ -110,8 +133,9 @@ export function scoreAgainstGroundTruth(
       planted: planted.length,
       reported: reported.length,
       correct: foundPlanted.length,
+      inSuggestion,
       precision: reported.length === 0 ? 1 : justifiedReports.length / reported.length,
-      recall: planted.length === 0 ? 1 : foundPlanted.length / planted.length,
+      recall: planted.length === 0 ? 1 : (foundPlanted.length + inSuggestion) / planted.length,
     });
   }
 
@@ -129,13 +153,15 @@ export function scoreAgainstGroundTruth(
   }
 
   const falseMatches: FalseMatch[] = [];
+  const suggestions = { right: 0, wrong: 0 };
   for (const match of result.matches) {
-    for (const sourceRecordId of match.sourceRecordIds) {
-      for (const ledgerEntryId of match.ledgerEntryIds) {
-        if (allowed.has(`${sourceRecordId}|${ledgerEntryId}`)) continue;
-        falseMatches.push({ sourceRecordId, ledgerEntryId, tier: match.tier });
-      }
-    }
+    const wrong = match.sourceRecordIds.flatMap((sourceRecordId) =>
+      match.ledgerEntryIds
+        .filter((ledgerEntryId) => !allowed.has(`${sourceRecordId}|${ledgerEntryId}`))
+        .map((ledgerEntryId) => ({ sourceRecordId, ledgerEntryId, tier: match.tier })),
+    );
+    if (match.status === 'suggested') suggestions[wrong.length === 0 ? 'right' : 'wrong'] += 1;
+    else falseMatches.push(...wrong);
   }
 
   const scoredRecall = byType.filter((score) => score.planted > 0).map((score) => score.recall);
@@ -146,6 +172,7 @@ export function scoreAgainstGroundTruth(
   return {
     byType,
     falseMatches,
+    suggestions,
     matchRate: result.stats.matchRate,
     minRecall: scoredRecall.length === 0 ? 1 : Math.min(...scoredRecall),
     minPrecision: scoredPrecision.length === 0 ? 1 : Math.min(...scoredPrecision),

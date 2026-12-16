@@ -28,21 +28,24 @@ import type { ReconParams } from '../types';
 export const DEFAULT_RECON_PARAMS: ReconParams = {
   /** Payouts commonly settle a day or two after the sale; beyond that is notable. */
   dateWindowDays: 3,
-  /** 0.5%, absorbing rounding and minor fee drift without hiding real gaps. */
+  /** 0.5%. Only ever decides what is *suggested*, and the gap is always shown. */
   amountToleranceBps: 50,
-  /** ₹1.00 floor, so small amounts still get workable slack. */
+  /**
+   * ₹1.00 floor, so small amounts still get workable slack. Also the most two
+   * records with one reference may differ by and still be called rounding.
+   */
   amountToleranceFloorMinor: toMinor(100n),
   /**
    * Roughly one character difference in an eight-character reference. Set high
-   * because a loose reference match is the most likely route to a false match.
+   * because a loose reference match is the most likely route to a wrong suggestion.
    */
   refSimilarityThreshold: 0.85,
   /**
-   * Deliberate ceiling: a payment split four or more ways is missed rather than
-   * searched for, because subset-sum cost grows sharply with set size.
+   * Deliberate ceiling on the search: a payment split four or more ways, with no
+   * shared reference, is missed because subset-sum cost grows sharply with size.
    */
   maxPartialSetSize: 3,
-  /** Fallback window when instalments share no reference prefix. */
+  /** Search window when instalments share no reference. */
   partialSetWindowDays: 10,
   /** Caps the exponential search; a larger pool is skipped, not searched. */
   maxPartialCandidates: 16,

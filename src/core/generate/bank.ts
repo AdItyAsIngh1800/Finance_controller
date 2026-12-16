@@ -26,6 +26,7 @@ import {
   at,
   createIndexAllocator,
   plantGenericDiscrepancies,
+  plantLookalikes,
   type WorkingPair,
 } from './plant';
 import { createRng } from './random';
@@ -64,6 +65,11 @@ export const DEFAULT_BANK_OPTIONS: GenerateOptions = {
   variance: {
     voucherRef: 8,
     typoRef: 6,
+  },
+  lookalikes: {
+    sameAmountSameDay: 2,
+    mismatchDecoy: 1,
+    samePriceGroup: 1,
   },
 };
 
@@ -139,7 +145,10 @@ export function generateBankDataset(
   // --- 3. Reference variance on clean pairs -------------------------------
   applyReferenceVariance(pairs, options.variance, nextIndex);
 
-  // --- 4. Flatten and record ground truth ---------------------------------
+  // --- 4. Lookalikes --------------------------------------------------------
+  planted.push(...plantLookalikes(pairs, options.lookalikes, nextIndex));
+
+  // --- 5. Flatten and record ground truth ---------------------------------
   const source: NormalizedRecord[] = [];
   const ledger: NormalizedRecord[] = [];
   const cleanPairs: CleanPair[] = [];

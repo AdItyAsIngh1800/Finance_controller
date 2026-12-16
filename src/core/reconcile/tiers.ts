@@ -2,9 +2,9 @@
  * Matching predicates and candidate selection.
  *
  * These are the individual judgements the engine composes: whether two amounts
- * are close enough, whether two dates are, which records could plausibly form a
- * partial set. Kept separate from the orchestration in `engine.ts` so each can
- * be reasoned about — and tested — on its own.
+ * are close enough, whether two dates are, which records belong together, which
+ * could plausibly form a partial set. Kept separate from the orchestration in
+ * `engine.ts` so each can be reasoned about — and tested — on its own.
  *
  * Everything here is a pure function. No state, no I/O, no clock.
  *
@@ -13,25 +13,38 @@
 
 import { daysBetween } from '../dates';
 import { absMinor, basisPointsOf, maxMinor, subMinor, sumMinor, type Minor } from '../money';
+import { refSimilarity } from '../refs';
 import type { NormalizedRecord, ReconParams } from '../types';
+
+/**
+ * The largest difference at which an amount still counts as close.
+ *
+ * The greater of a proportional band and an absolute floor, so that both large
+ * and small amounts get workable slack. Computed entirely in integer space — no
+ * float ever touches the comparison. Direction is ignored, so a debit gets the
+ * same slack as a credit of the same size.
+ *
+ * @param amount - The amount being compared against.
+ * @param params - Thresholds for this run.
+ * @returns The tolerance, always positive.
+ */
+export function amountTolerance(amount: Minor, params: ReconParams): Minor {
+  return maxMinor(
+    basisPointsOf(absMinor(amount), params.amountToleranceBps),
+    params.amountToleranceFloorMinor,
+  );
+}
 
 /**
  * Reports whether two amounts agree within the configured tolerance.
  *
- * The tolerance is the greater of a proportional band and an absolute floor, so
- * that both large and small amounts get workable slack. Computed entirely in
- * integer space — no float ever touches the comparison.
- *
- * @param a - First amount.
+ * @param a - First amount, which sets the tolerance.
  * @param b - Second amount.
  * @param params - Thresholds for this run.
  * @returns `true` if the difference falls within tolerance.
  */
 export function amountsAgree(a: Minor, b: Minor, params: ReconParams): boolean {
-  const delta = absMinor(subMinor(a, b));
-  const proportional = basisPointsOf(a, params.amountToleranceBps);
-  const tolerance = maxMinor(proportional, params.amountToleranceFloorMinor);
-  return delta <= tolerance;
+  return absMinor(subMinor(a, b)) <= amountTolerance(a, params);
 }
 
 /**
@@ -61,39 +74,175 @@ export function exactRefKey(record: NormalizedRecord): string | null {
 }
 
 /**
- * Key used by the amount-and-date tier.
+ * Identifies a record by what it says rather than by its id.
  *
- * Amount alone; the date condition is applied afterwards, because records
- * agreeing on amount but differing in date are still candidates whereas a
- * date-bucketed key would separate them.
+ * Lets a reviewer's answer survive the same file being uploaded again. Changing
+ * the reference, date or amount changes the key, so the question is asked again
+ * — which is right, because it is no longer the record they answered about.
  *
- * @param record - The record to key.
- * @returns The exact amount as a string key.
+ * @param record - The record to identify.
+ * @returns A key. Two rows identical in all three fields share one.
  */
-export function amountKey(record: NormalizedRecord): string {
-  return record.amountMinor.toString();
+export function recordKey(record: NormalizedRecord): string {
+  return `${record.normalizedRef}|${record.date}|${record.amountMinor}`;
+}
+
+/** Records from both sides that the evidence ties together. */
+export interface RecordGroup {
+  readonly sources: readonly NormalizedRecord[];
+  readonly ledgers: readonly NormalizedRecord[];
+}
+
+/** Orders records by what they say, so output never depends on file order. */
+function byContent(a: NormalizedRecord, b: NormalizedRecord): number {
+  const keyA = `${a.date}|${a.normalizedRef}|${a.id}`;
+  const keyB = `${b.date}|${b.normalizedRef}|${b.id}`;
+  return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
 }
 
 /**
- * Selects source records that could together satisfy one ledger entry.
+ * Gathers every record connected to each source, directly or through another.
  *
- * Two strategies, in order:
+ * A group of one source and one ledger entry is a pair with no rival claim on
+ * either side. Anything larger is contested, and is reported whole: if A could
+ * be X or Y, and B could also be Y, the question is about all four.
  *
- * 1. **Reference prefix.** Instalments are commonly labelled by suffixing the
- *    parent reference (`ORD-4500-1`, `-2`, `-3`). Where that convention holds,
- *    it identifies the set precisely and regardless of how far apart in time
- *    the instalments fall.
- * 2. **Date window.** Where it does not, fall back to records near the ledger
- *    date and smaller than its amount.
+ * @param sources - Records to start from.
+ * @param neighboursOf - The records on the *other* side that a record could
+ *   belong with. May leave out ones already returned for an earlier record.
+ * @returns Groups with at least one record on each side.
+ */
+export function linkedGroups(
+  sources: Iterable<NormalizedRecord>,
+  neighboursOf: (record: NormalizedRecord) => Iterable<NormalizedRecord>,
+): readonly RecordGroup[] {
+  const seen = new Set<NormalizedRecord>();
+  const groups: RecordGroup[] = [];
+  for (const start of sources) {
+    if (seen.has(start)) continue;
+    seen.add(start);
+    const members = [start];
+    // `members` grows while it is walked; that is the traversal.
+    for (const member of members) {
+      for (const neighbour of neighboursOf(member)) {
+        if (seen.has(neighbour)) continue;
+        seen.add(neighbour);
+        members.push(neighbour);
+      }
+    }
+    if (members.length === 1) continue;
+    members.sort(byContent);
+    groups.push({
+      sources: members.filter((record) => record.side === 'source'),
+      ledgers: members.filter((record) => record.side === 'ledger'),
+    });
+  }
+  return groups;
+}
+
+/**
+ * Groups records of equal amount whose dates fall within the window.
  *
- * The fallback pool is capped: subset-sum is exponential in pool size, so an
- * unbounded search would blow the performance budget on a busy dataset. A pool
- * exceeding the cap is **skipped rather than truncated** — truncating would
- * silently search a subset of the data and could report a partial set that is
- * not the real one, which is a false match. Skipping merely misses it.
+ * @param sources - Source records still available.
+ * @param ledgers - Ledger records still available.
+ * @param params - Thresholds for this run.
+ * @param isRuledOut - Pairs a reviewer has already turned down.
+ * @returns Connected groups.
+ */
+export function sameAmountGroups(
+  sources: readonly NormalizedRecord[],
+  ledgers: readonly NormalizedRecord[],
+  params: ReconParams,
+  isRuledOut: (source: NormalizedRecord, ledger: NormalizedRecord) => boolean,
+): readonly RecordGroup[] {
+  // Amounts are exact here, so records are looked up by amount and then by date
+  // rather than compared. A business with one price has thousands that are equal.
+  type ByDate = Map<string, Set<NormalizedRecord>>;
+  const buckets = new Map<Minor, { readonly source: ByDate; readonly ledger: ByDate }>();
+  for (const record of [...sources, ...ledgers]) {
+    const bucket = buckets.get(record.amountMinor) ?? { source: new Map(), ledger: new Map() };
+    buckets.set(record.amountMinor, bucket);
+    const sameDay = bucket[record.side].get(record.date) ?? new Set();
+    bucket[record.side].set(record.date, sameDay.add(record));
+  }
+  return linkedGroups(sources, (record) => {
+    const isSource = record.side === 'source';
+    const others = buckets.get(record.amountMinor)?.[isSource ? 'ledger' : 'source'];
+    const found: NormalizedRecord[] = [];
+    for (const [date, candidates] of others ?? []) {
+      if (candidates.size === 0 || !datesAgree(record.date, date, params)) continue;
+      for (const candidate of candidates) {
+        if (isSource ? isRuledOut(record, candidate) : isRuledOut(candidate, record)) continue;
+        // Taken out once found, so no record is handed over twice.
+        candidates.delete(candidate);
+        found.push(candidate);
+      }
+    }
+    return found;
+  });
+}
+
+/**
+ * Groups records with similar references, close amounts and close dates.
+ *
+ * @param sources - Source records still available.
+ * @param ledgers - Ledger records still available.
+ * @param params - Thresholds for this run.
+ * @param isRuledOut - Pairs a reviewer has already turned down.
+ * @returns Connected groups.
+ */
+export function similarRefGroups(
+  sources: readonly NormalizedRecord[],
+  ledgers: readonly NormalizedRecord[],
+  params: ReconParams,
+  isRuledOut: (source: NormalizedRecord, ledger: NormalizedRecord) => boolean,
+): readonly RecordGroup[] {
+  // Sorted by amount so each source looks only at the few entries close to it.
+  // Comparing every reference with every other stalls on a large file.
+  const byAmount = [...ledgers].sort((a, b) =>
+    a.amountMinor < b.amountMinor ? -1 : a.amountMinor > b.amountMinor ? 1 : 0,
+  );
+  const links = new Map<NormalizedRecord, NormalizedRecord[]>();
+  const link = (from: NormalizedRecord, to: NormalizedRecord): void => {
+    const existing = links.get(from);
+    if (existing === undefined) links.set(from, [to]);
+    else existing.push(to);
+  };
+
+  for (const source of sources) {
+    const tolerance = amountTolerance(source.amountMinor, params);
+    const lowest = subMinor(source.amountMinor, tolerance);
+    let low = 0;
+    let high = byAmount.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((byAmount[middle] as NormalizedRecord).amountMinor < lowest) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low; index < byAmount.length; index += 1) {
+      const ledger = byAmount[index] as NormalizedRecord;
+      if (subMinor(ledger.amountMinor, source.amountMinor) > tolerance) break;
+      if (!datesAgree(source.date, ledger.date, params)) continue;
+      const similarity = refSimilarity(source.normalizedRef, ledger.normalizedRef);
+      if (similarity < params.refSimilarityThreshold || isRuledOut(source, ledger)) continue;
+      link(source, ledger);
+      link(ledger, source);
+    }
+  }
+  return linkedGroups(sources, (record) => links.get(record) ?? []);
+}
+
+/**
+ * Selects source records near a ledger entry that could together satisfy it.
+ *
+ * The pool is capped: subset-sum is exponential in pool size, so an unbounded
+ * search would blow the performance budget on a busy dataset. A pool exceeding
+ * the cap is **skipped rather than truncated** — truncating would silently
+ * search a subset of the data and could suggest a set that is not the real one.
+ * Skipping merely misses it.
  *
  * @param ledgerEntry - The entry to satisfy.
- * @param availableSource - Source records still unmatched.
+ * @param sourcesByDate - Source records still unmatched, grouped by date.
  * @param params - Thresholds for this run.
  * @returns Candidate records, or an empty array when no viable pool exists.
  *
@@ -101,31 +250,21 @@ export function amountKey(record: NormalizedRecord): string {
  */
 export function partialSetCandidates(
   ledgerEntry: NormalizedRecord,
-  availableSource: readonly NormalizedRecord[],
+  sourcesByDate: ReadonlyMap<string, readonly NormalizedRecord[]>,
   params: ReconParams,
 ): readonly NormalizedRecord[] {
   const target = absMinor(ledgerEntry.amountMinor);
-
-  // Strategy 1: references sharing the ledger entry's prefix.
-  if (ledgerEntry.normalizedRef.length > 0) {
-    const byPrefix = availableSource.filter(
-      (record) =>
-        record.normalizedRef.length > ledgerEntry.normalizedRef.length &&
-        record.normalizedRef.startsWith(ledgerEntry.normalizedRef) &&
-        absMinor(record.amountMinor) < target,
-    );
-    if (byPrefix.length >= 2) return byPrefix;
+  const pool: NormalizedRecord[] = [];
+  // Walked date by date: there are far fewer dates than records.
+  for (const [date, records] of sourcesByDate) {
+    if (Math.abs(daysBetween(ledgerEntry.date, date)) > params.partialSetWindowDays) continue;
+    for (const record of records) {
+      if (absMinor(record.amountMinor) >= target) continue;
+      if (pool.length === params.maxPartialCandidates) return [];
+      pool.push(record);
+    }
   }
-
-  // Strategy 2: nearby in time and individually smaller than the target.
-  const byWindow = availableSource.filter(
-    (record) =>
-      absMinor(record.amountMinor) < target &&
-      Math.abs(daysBetween(ledgerEntry.date, record.date)) <= params.partialSetWindowDays,
-  );
-
-  if (byWindow.length > params.maxPartialCandidates) return [];
-  return byWindow;
+  return pool;
 }
 
 /**

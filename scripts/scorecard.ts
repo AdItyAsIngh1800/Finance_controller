@@ -25,19 +25,20 @@ function report(dataset: GeneratedDataset): void {
   process.stdout.write(
     `match rate ${(score.matchRate * 100).toFixed(1)}% ` +
       `(${result.stats.matchedCount}/${result.stats.sourceCount})  ` +
-      `false matches: ${score.falseMatches.length}\n`,
+      `false matches: ${score.falseMatches.length}  ` +
+      `suggestions: ${score.suggestions.right} right, ${score.suggestions.wrong} wrong\n`,
   );
   process.stdout.write(
     `tiers: ${Object.entries(result.stats.matchesByTier)
       .map(([tier, count]) => `${tier}=${count}`)
       .join('  ')}\n`,
   );
-  process.stdout.write('type                        planted reported correct  prec  recall\n');
+  process.stdout.write('type                        planted reported correct suggested  prec  recall\n');
   for (const s of score.byType) {
     if (s.planted === 0 && s.reported === 0) continue;
     process.stdout.write(
       `${s.type.padEnd(26)} ${String(s.planted).padStart(7)} ${String(s.reported).padStart(8)} ` +
-        `${String(s.correct).padStart(7)}  ${s.precision.toFixed(2)}   ${s.recall.toFixed(2)}\n`,
+        `${String(s.correct).padStart(7)} ${String(s.inSuggestion).padStart(9)}  ${s.precision.toFixed(2)}   ${s.recall.toFixed(2)}\n`,
     );
   }
 }

@@ -15,6 +15,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { addDays } from '../dates';
 import { DEFAULT_BANK_OPTIONS, generateBankDataset } from '../generate/bank';
 import type { GeneratedDataset } from '../generate/manifest';
 import {
@@ -22,10 +23,13 @@ import {
   generateSettlementDataset,
   SHOWCASE_ORDER_REF,
 } from '../generate/settlement';
+import { toMinor } from '../money';
+import { normalizeRef, refLineage } from '../refs';
 import { scoreAgainstGroundTruth } from '../score';
-import type { ReconResult } from '../types';
+import type { MatchDecision, NormalizedRecord, ReconResult } from '../types';
 import { DEFAULT_RECON_PARAMS } from './config';
 import { reconcile } from './engine';
+import { recordKey } from './tiers';
 
 /** Runs the engine over a generated dataset with default thresholds. */
 function run(dataset: GeneratedDataset): ReconResult {
@@ -80,7 +84,9 @@ describe('settlement reconciliation', () => {
   it('matches the overwhelming majority of records', () => {
     // Sanity bound on the headline figure. Deliberately not treated as a
     // correctness metric — an engine matching everything to anything scores 1.
-    expect(score.matchRate).toBeGreaterThan(0.9);
+    // Suggestions are left out of the rate, so they are added back to see coverage.
+    const { matchedCount, suggestedCount, sourceCount } = result.stats;
+    expect((matchedCount + suggestedCount) / sourceCount).toBeGreaterThan(0.9);
   });
 
   it('claims most matches on the strongest tier', () => {
@@ -95,13 +101,25 @@ describe('settlement reconciliation', () => {
     // agreed on references and tier 1 claimed everything. Green tests over
     // untested code are worse than no tests, so the coverage is pinned here.
     for (const [tier, count] of Object.entries(result.stats.matchesByTier)) {
+      if (tier === 'MANUAL') continue; // Only a person makes these.
       expect(count, `tier ${tier} claimed no matches`).toBeGreaterThan(0);
     }
   });
 
-  it('absorbs a sub-tolerance rounding difference without reporting it', () => {
+  it('matches nothing by itself unless the references agree', () => {
+    const refs = new Map(
+      [...dataset.source, ...dataset.ledger].map((record) => [record.id, record.externalRef]),
+    );
+    for (const match of result.matches.filter((item) => item.status === 'auto')) {
+      const parent = refs.get(match.ledgerEntryIds[0] ?? '') ?? '';
+      for (const id of match.sourceRecordIds) {
+        expect(refLineage(refs.get(id) ?? '')).toContain(normalizeRef(parent));
+      }
+    }
+  });
+
+  it('suggests a sub-tolerance rounding difference rather than reporting it', () => {
     // The re-keyed pairs differ by ₹0.50, below the ₹1.00 tolerance floor.
-    // Reporting those would be a false exception.
     const fuzzyMatches = result.matches.filter((match) => match.tier === 'FUZZY_REF');
     expect(fuzzyMatches.length).toBeGreaterThan(0);
     for (const match of fuzzyMatches) {
@@ -157,8 +175,18 @@ describe('determinism', () => {
     });
     const forward = run(dataset);
     // Ordering may permute the output, but the findings themselves must agree.
-    expect(reversed.stats.matchedCount).toBe(forward.stats.matchedCount);
-    expect(reversed.stats.exceptionCount).toBe(forward.stats.exceptionCount);
+    const findings = (result: ReconResult) =>
+      [
+        ...result.matches.map((m) => [m.status, m.tier, [...m.sourceRecordIds].sort(), m.ledgerEntryIds]),
+        ...result.exceptions.map((e) => [
+          e.type,
+          [...e.sourceRecordIds].sort(),
+          [...e.ledgerEntryIds].sort(),
+        ]),
+      ]
+        .map((item) => JSON.stringify(item))
+        .sort();
+    expect(findings(reversed)).toEqual(findings(forward));
   });
 });
 
@@ -236,7 +264,145 @@ describe('exception ordering', () => {
   });
 });
 
+describe('earlier answers', () => {
+  const record = (
+    side: 'source' | 'ledger',
+    externalRef: string,
+    amount: bigint,
+    id = `${side}-${externalRef}`,
+    date = '2026-08-01',
+  ): NormalizedRecord => ({
+    id,
+    side,
+    externalRef,
+    normalizedRef: normalizeRef(externalRef),
+    date,
+    amountMinor: toMinor(amount),
+    description: '',
+    detail: { kind: 'bank', narration: '', direction: 'credit' },
+  });
+  const decide = (
+    verdict: MatchDecision['verdict'],
+    sources: readonly NormalizedRecord[],
+    ledgers: readonly NormalizedRecord[],
+    tier: MatchDecision['tier'] = 'EXACT_AMOUNT_DATE',
+  ): MatchDecision => ({
+    verdict,
+    tier,
+    sourceKeys: sources.map(recordKey),
+    ledgerKeys: ledgers.map(recordKey),
+  });
+  const reconcileBank = (
+    source: readonly NormalizedRecord[],
+    ledger: readonly NormalizedRecord[],
+    decisions: readonly MatchDecision[] = [],
+  ) => reconcile({ domain: 'bank', source, ledger, params: DEFAULT_RECON_PARAMS, decisions });
+
+  const payment = record('source', 'ORD-1', 49_900n);
+  const voucher = record('ledger', 'VCH-9', 49_900n);
+
+  it('carries the findings to report if a suggestion is turned down', () => {
+    const [match] = reconcileBank([payment], [voucher]).matches;
+    expect(match?.status).toBe('suggested');
+    expect(match?.ifRejected.map((item) => item.type)).toEqual([
+      'UNMATCHED_SOURCE',
+      'UNMATCHED_LEDGER',
+    ]);
+  });
+
+  it('keeps an accepted pair when the same rows come back under new ids', () => {
+    const again = reconcileBank(
+      [{ ...payment, id: 'new-1' }],
+      [{ ...voucher, id: 'new-2' }],
+      [decide('accepted', [payment], [voucher])],
+    );
+    expect(again.matches[0]).toMatchObject({ status: 'accepted', sourceRecordIds: ['new-1'] });
+    expect(again.stats.matchedCount).toBe(1);
+  });
+
+  it('asks again once an amount has changed', () => {
+    const changed = [record('source', 'ORD-1', 50_000n), record('ledger', 'VCH-9', 50_000n)] as const;
+    const again = reconcileBank([changed[0]], [changed[1]], [decide('accepted', [payment], [voucher])]);
+    expect(again.matches[0]?.status).toBe('suggested');
+  });
+
+  it('asks again when two rows are identical', () => {
+    const again = reconcileBank(
+      [payment, { ...payment, id: 'twin' }],
+      [voucher],
+      [decide('accepted', [payment], [voucher])],
+    );
+    expect(again.matches).toEqual([]);
+    expect(again.exceptions.map((item) => item.type)).toEqual(['DUPLICATE_SUSPECTED']);
+  });
+
+  it('never offers a rejected pair again, but still offers another', () => {
+    const rejection = [decide('rejected', [payment], [voucher])];
+    expect(reconcileBank([payment], [voucher], rejection).matches).toEqual([]);
+
+    const other = record('ledger', 'VCH-10', 49_900n);
+    const again = reconcileBank([payment], [voucher, other], rejection);
+    expect(again.matches[0]?.ledgerEntryIds).toEqual([other.id]);
+  });
+
+  it('reports a mismatch when a rounding suggestion is turned down', () => {
+    const [s, l] = [record('source', 'ORD-7', 49_950n), record('ledger', 'ORD-7', 50_000n)];
+    const again = reconcileBank([s], [l], [decide('rejected', [s], [l])]);
+    expect(again.exceptions.map((item) => item.type)).toEqual(['AMOUNT_MISMATCH']);
+  });
+
+  it('does not let an old answer take a record whose own reference has arrived', () => {
+    const proper = record('ledger', 'ORD-1', 49_900n);
+    const again = reconcileBank(
+      [payment],
+      [voucher, proper],
+      [decide('accepted', [payment], [voucher])],
+    );
+    expect(again.matches[0]).toMatchObject({ status: 'auto', ledgerEntryIds: [proper.id] });
+  });
+
+  it('applies hand-made pairs inside a contested group', () => {
+    const sources = ['ORD-1', 'ORD-2'].map((ref) => record('source', ref, 49_900n));
+    const ledgers = ['VCH-1', 'VCH-2'].map((ref) => record('ledger', ref, 49_900n));
+    const [s1, s2] = sources as [NormalizedRecord, NormalizedRecord];
+    const [l1, l2] = ledgers as [NormalizedRecord, NormalizedRecord];
+    const again = reconcileBank(sources, ledgers, [
+      decide('accepted', [s1], [l2], 'MANUAL'),
+      decide('accepted', [s2], [l1], 'MANUAL'),
+    ]);
+    expect(again.matches.map((match) => match.tier)).toEqual(['MANUAL', 'MANUAL']);
+    expect(again.exceptions).toEqual([]);
+  });
+});
+
 describe('performance', () => {
+  it.each([2_000, 1])('handles 10,000 rows a side under %i prices, no shared reference', (prices) => {
+    // The worst case for every step after the first: a ledger kept entirely
+    // under its own voucher numbers. Comparing every pair would take minutes.
+    const rows = (side: 'source' | 'ledger', prefix: string): NormalizedRecord[] =>
+      Array.from({ length: 10_000 }, (_, index) => {
+        const ref = `${prefix}-${String(index * 7919).padStart(8, '0')}`;
+        return {
+          id: `${side}-${index}`,
+          side,
+          externalRef: ref,
+          normalizedRef: normalizeRef(ref),
+          date: addDays('2026-07-01', index % 30),
+          amountMinor: toMinor(BigInt(20_000 + (index % prices) * 37)),
+          description: '',
+          detail: { kind: 'bank', narration: '', direction: 'credit' },
+        };
+      });
+    const started = performance.now();
+    reconcile({
+      domain: 'bank',
+      source: rows('source', 'ORD'),
+      ledger: rows('ledger', 'VCH'),
+      params: DEFAULT_RECON_PARAMS,
+    });
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+
   it('reconciles 1,000 pairs in under five seconds', () => {
     // NFR-3.1. The bound that forced the partial-set search to narrow its
     // candidate pool before enumerating combinations.

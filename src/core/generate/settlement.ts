@@ -24,6 +24,7 @@ import {
   at,
   createIndexAllocator,
   plantGenericDiscrepancies,
+  plantLookalikes,
   type WorkingPair,
 } from './plant';
 import { createRng } from './random';
@@ -63,6 +64,11 @@ export const DEFAULT_SETTLEMENT_OPTIONS: GenerateOptions = {
   variance: {
     voucherRef: 8,
     typoRef: 6,
+  },
+  lookalikes: {
+    sameAmountSameDay: 2,
+    mismatchDecoy: 1,
+    samePriceGroup: 1,
   },
 };
 
@@ -276,7 +282,10 @@ export function generateSettlementDataset(
     });
   }
 
-  // --- 6. Flatten and record ground truth ---------------------------------
+  // --- 6. Lookalikes --------------------------------------------------------
+  planted.push(...plantLookalikes(pairs, options.lookalikes, nextIndex));
+
+  // --- 7. Flatten and record ground truth ---------------------------------
   const source: NormalizedRecord[] = [];
   const ledger: NormalizedRecord[] = [];
   const cleanPairs: CleanPair[] = [];

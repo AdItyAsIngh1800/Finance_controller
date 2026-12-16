@@ -39,8 +39,10 @@ export interface EdgeCaseExpectation {
   readonly ledgerRecords: number;
   /** Row-level errors the ledger file must report. */
   readonly ledgerErrors: number;
-  /** Matches the engine makes from whatever parsed. */
+  /** Matches the engine makes by itself from whatever parsed. */
   readonly matches: number;
+  /** Pairs it only suggests, for a person to confirm. Absent means none. */
+  readonly suggestions?: number;
   /**
    * Exceptions by type. Types absent from this map must not be raised at all,
    * so a new spurious exception fails the case rather than going unnoticed.
@@ -86,6 +88,11 @@ function csv(header: string, ...rows: readonly string[]): string {
 /** A settlement row whose fee arithmetic balances: 1000 − 30 = 970. */
 function cleanSettlementRow(id: string, ref: string, date: string): string {
   return `${id},${ref},${date},1000.00,20.00,10.00,30.00,0.00,0.00,970.00,Payout ${ref}`;
+}
+
+/** A settlement row with no deductions, so its net is exactly the amount given. */
+function plainSettlementRow(id: string, ref: string, date: string, net: string): string {
+  return `${id},${ref},${date},${net},0.00,0.00,0.00,0.00,0.00,${net},Payout ${ref}`;
 }
 
 /**
@@ -479,6 +486,185 @@ export const EDGE_CASES: readonly EdgeCase[] = [
       ledgerErrors: 0,
       matches: 1,
       exceptions: { TIMING_DIFFERENCE: 1 },
+    },
+  },
+
+  // The next six were each reproduced against the engine on 17 December 2026,
+  // and each was wrong: a pair was matched silently, or a gap was misdescribed.
+  {
+    name: 'lookalike-same-amount-same-day',
+    domain: 'settlement',
+    category: 'engine scenario',
+    what: 'Two unrelated records of one price on one day. Nothing but coincidence connects them, so they may be suggested to a person but never matched.',
+    sourceCsv: csv(S_HEADER, plainSettlementRow('s-1', 'ORD-1001', '2026-08-01', '499.00')),
+    ledgerCsv: csv(S_HEADER, plainSettlementRow('l-1', 'XYZ-2777', '2026-08-01', '499.00')),
+    expect: {
+      sourceRecords: 1,
+      sourceErrors: 0,
+      ledgerRecords: 1,
+      ledgerErrors: 0,
+      matches: 0,
+      suggestions: 1,
+      exceptions: {},
+    },
+  },
+  {
+    name: 'lookalike-months-apart',
+    domain: 'settlement',
+    category: 'engine scenario',
+    what: 'Consecutive order numbers with nearly the same amount, eight months apart. A resemblance between references is worth nothing without dates that agree.',
+    sourceCsv: csv(S_HEADER, plainSettlementRow('s-1', 'ORD-10001', '2026-01-05', '499.00')),
+    ledgerCsv: csv(S_HEADER, plainSettlementRow('l-1', 'ORD-10002', '2026-09-05', '499.40')),
+    expect: {
+      sourceRecords: 1,
+      sourceErrors: 0,
+      ledgerRecords: 1,
+      ledgerErrors: 0,
+      matches: 0,
+      exceptions: { UNMATCHED_SOURCE: 1, UNMATCHED_LEDGER: 1 },
+    },
+  },
+  {
+    name: 'mismatch-with-decoy',
+    domain: 'settlement',
+    category: 'engine scenario',
+    what: 'ORD-1 was paid ₹100 short, and an unrelated entry equals the short amount. The agreeing reference must win, or the shortfall disappears behind the coincidence.',
+    sourceCsv: csv(S_HEADER, plainSettlementRow('s-1', 'ORD-1', '2026-08-01', '400.00')),
+    ledgerCsv: csv(
+      S_HEADER,
+      plainSettlementRow('l-1', 'ORD-1', '2026-08-01', '500.00'),
+      plainSettlementRow('l-2', 'XYZ-9', '2026-08-01', '400.00'),
+    ),
+    expect: {
+      sourceRecords: 1,
+      sourceErrors: 0,
+      ledgerRecords: 2,
+      ledgerErrors: 0,
+      matches: 0,
+      exceptions: { AMOUNT_MISMATCH: 1, UNMATCHED_LEDGER: 1 },
+    },
+  },
+  {
+    name: 'similar-reference-with-gap',
+    domain: 'settlement',
+    category: 'engine scenario',
+    what: 'Similar references whose amounts are ₹450 apart, which is inside the 0.5% tolerance. Close enough to suggest, and the gap has to be shown when it is.',
+    sourceCsv: csv(S_HEADER, plainSettlementRow('s-1', 'ORD-88001', '2026-08-01', '99550.00')),
+    ledgerCsv: csv(S_HEADER, plainSettlementRow('l-1', '0RD-88001', '2026-08-01', '100000.00')),
+    expect: {
+      sourceRecords: 1,
+      sourceErrors: 0,
+      ledgerRecords: 1,
+      ledgerErrors: 0,
+      matches: 0,
+      suggestions: 1,
+      exceptions: {},
+    },
+  },
+  {
+    name: 'two-resemble-one',
+    domain: 'settlement',
+    category: 'engine scenario',
+    what: 'Two payments each resembling the same ledger entry. One finding naming all three, whichever order the file lists them in.',
+    sourceCsv: csv(
+      S_HEADER,
+      plainSettlementRow('s-1', 'ORD-88011', '2026-08-01', '500.10'),
+      plainSettlementRow('s-2', 'ORD-88012', '2026-08-01', '500.20'),
+    ),
+    ledgerCsv: csv(S_HEADER, plainSettlementRow('l-1', 'ORD-88010', '2026-08-01', '500.00')),
+    expect: {
+      sourceRecords: 2,
+      sourceErrors: 0,
+      ledgerRecords: 1,
+      ledgerErrors: 0,
+      matches: 0,
+      exceptions: { DUPLICATE_SUSPECTED: 1 },
+    },
+  },
+  {
+    name: 'same-price-group',
+    domain: 'settlement',
+    category: 'engine scenario',
+    what: 'Three payments of one price against three voucher numbers. One group of six, not one finding plus two false claims that no ledger entry exists.',
+    sourceCsv: csv(
+      S_HEADER,
+      plainSettlementRow('s-1', 'ORD-501', '2026-08-01', '499.00'),
+      plainSettlementRow('s-2', 'ORD-502', '2026-08-01', '499.00'),
+      plainSettlementRow('s-3', 'ORD-503', '2026-08-01', '499.00'),
+    ),
+    ledgerCsv: csv(
+      S_HEADER,
+      plainSettlementRow('l-1', 'VCH-71', '2026-08-01', '499.00'),
+      plainSettlementRow('l-2', 'VCH-72', '2026-08-01', '499.00'),
+      plainSettlementRow('l-3', 'VCH-73', '2026-08-01', '499.00'),
+    ),
+    expect: {
+      sourceRecords: 3,
+      sourceErrors: 0,
+      ledgerRecords: 3,
+      ledgerErrors: 0,
+      matches: 0,
+      exceptions: { DUPLICATE_SUSPECTED: 1 },
+    },
+  },
+  {
+    name: 'order-number-is-not-an-instalment',
+    domain: 'settlement',
+    category: 'engine scenario',
+    what: 'ORD-10 and ORD-11 happen to add up to ORD-1, whose digits they begin with. They are separate orders, so at most a suggestion.',
+    sourceCsv: csv(
+      S_HEADER,
+      plainSettlementRow('s-1', 'ORD-10', '2026-08-01', '200.00'),
+      plainSettlementRow('s-2', 'ORD-11', '2026-08-01', '300.00'),
+    ),
+    ledgerCsv: csv(S_HEADER, plainSettlementRow('l-1', 'ORD-1', '2026-08-01', '500.00')),
+    expect: {
+      sourceRecords: 2,
+      sourceErrors: 0,
+      ledgerRecords: 1,
+      ledgerErrors: 0,
+      matches: 0,
+      suggestions: 1,
+      exceptions: {},
+    },
+  },
+  {
+    name: 'four-instalments',
+    domain: 'settlement',
+    category: 'engine scenario',
+    what: 'One invoice paid in four labelled instalments. The shared reference names the whole set, so its size does not matter.',
+    sourceCsv: csv(
+      S_HEADER,
+      plainSettlementRow('s-1', 'ORD-600-1', '2026-06-01', '100.00'),
+      plainSettlementRow('s-2', 'ORD-600-2', '2026-07-01', '100.00'),
+      plainSettlementRow('s-3', 'ORD-600-3', '2026-08-01', '100.00'),
+      plainSettlementRow('s-4', 'ORD-600-4', '2026-09-01', '200.00'),
+    ),
+    ledgerCsv: csv(S_HEADER, plainSettlementRow('l-1', 'ORD-600', '2026-06-01', '500.00')),
+    expect: {
+      sourceRecords: 4,
+      sourceErrors: 0,
+      ledgerRecords: 1,
+      ledgerErrors: 0,
+      matches: 1,
+      exceptions: { PARTIAL_PAYMENT: 1 },
+    },
+  },
+  {
+    name: 'same-reference-rounding',
+    domain: 'settlement',
+    category: 'engine scenario',
+    what: 'One reference, fifty paise apart. Probably rounding, but fifty paise is still a difference, so a person confirms it.',
+    sourceCsv: csv(S_HEADER, plainSettlementRow('s-1', 'ORD-700', '2026-08-01', '499.50')),
+    ledgerCsv: csv(S_HEADER, plainSettlementRow('l-1', 'ORD-700', '2026-08-01', '500.00')),
+    expect: {
+      sourceRecords: 1,
+      sourceErrors: 0,
+      ledgerRecords: 1,
+      ledgerErrors: 0,
+      matches: 0,
+      suggestions: 1,
+      exceptions: {},
     },
   },
 

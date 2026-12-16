@@ -16,7 +16,7 @@ import { subMinor, sumMinor, type Minor } from '../money';
 import type { NormalizedRecord, SettlementDetail } from '../types';
 import { DEFAULT_BANK_OPTIONS, generateBankDataset } from './bank';
 import { bankToCsv, settlementToCsv, toCsv } from './csv';
-import type { GeneratedDataset } from './manifest';
+import type { GeneratedDataset, GenerateOptions } from './manifest';
 import {
   DEFAULT_SETTLEMENT_OPTIONS,
   generateSettlementDataset,
@@ -32,8 +32,12 @@ function stableStringify(dataset: GeneratedDataset): string {
 }
 
 /** Total planted discrepancies implied by a set of counts. */
-function expectedPlantCount(counts: typeof DEFAULT_SETTLEMENT_OPTIONS.plant): number {
+function expectedPlantCount({ plant: counts, lookalikes }: GenerateOptions): number {
   return (
+    // A lookalike or a decoy is two findings; a same-price group is one.
+    lookalikes.sameAmountSameDay * 2 +
+    lookalikes.mismatchDecoy * 2 +
+    lookalikes.samePriceGroup +
     counts.unmatchedSource +
     counts.unmatchedLedger +
     counts.amountMismatch +
@@ -108,11 +112,15 @@ describe('settlement manifest integrity', () => {
   const { manifest } = dataset;
 
   it('plants exactly the configured number of discrepancies', () => {
-    expect(manifest.planted).toHaveLength(expectedPlantCount(DEFAULT_SETTLEMENT_OPTIONS.plant));
+    expect(manifest.planted).toHaveLength(expectedPlantCount(DEFAULT_SETTLEMENT_OPTIONS));
   });
 
   it('accounts for every base pair as either planted or clean', () => {
-    expect(manifest.cleanPairs.length + manifest.planted.length).toBe(manifest.basePairCount);
+    // A same-price group is one discrepancy across three pairs.
+    const extraPairs = DEFAULT_SETTLEMENT_OPTIONS.lookalikes.samePriceGroup * 2;
+    expect(manifest.cleanPairs.length + manifest.planted.length + extraPairs).toBe(
+      manifest.basePairCount,
+    );
   });
 
   it('never marks a mutated pair as clean', () => {
@@ -245,7 +253,7 @@ describe('bank dataset', () => {
   const dataset = generateBankDataset();
 
   it('plants the configured discrepancies', () => {
-    expect(dataset.manifest.planted).toHaveLength(expectedPlantCount(DEFAULT_BANK_OPTIONS.plant));
+    expect(dataset.manifest.planted).toHaveLength(expectedPlantCount(DEFAULT_BANK_OPTIONS));
   });
 
   it('never plants FEE_VARIANCE, which is settlement-only', () => {

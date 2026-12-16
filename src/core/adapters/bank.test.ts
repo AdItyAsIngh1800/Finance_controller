@@ -142,6 +142,7 @@ describe('the bank domain reconciles through the shared engine', () => {
 
   it('exercises every matching tier', () => {
     for (const [tier, count] of Object.entries(fromCsv.stats.matchesByTier)) {
+      if (tier === 'MANUAL') continue; // Only a person makes these.
       expect(count, `tier ${tier} claimed no matches in the bank domain`).toBeGreaterThan(0);
     }
   });
