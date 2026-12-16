@@ -136,12 +136,12 @@ export function computeScorecards(): readonly DomainScorecard[] {
  * `npm run extraction:report`.
  */
 export const EXTRACTION_RESULTS = {
-  measuredOn: '29 August 2026',
-  model: 'gemini-3.6-flash',
+  measuredOn: '17 December 2026',
+  model: 'gemini-4-hydrogen',
   cleanAccuracy: '100% (15/15)',
   degradedAccuracy: '0% (0/3)',
-  cleanConfidence: 0.99,
-  degradedConfidence: 0.4,
+  cleanConfidence: 1.0,
+  degradedConfidence: 0.2,
   threshold: 0.85,
   gateHeld: true,
 } as const;
@@ -152,9 +152,9 @@ export const EXTRACTION_RESULTS = {
  * Reproduce with `npm run grounding:report`.
  */
 export const GROUNDING_RESULTS = {
-  measuredOn: '29 August 2026',
-  model: 'gemini-3.6-flash',
-  questionsAsked: 7,
+  measuredOn: '17 December 2026',
+  model: 'gemini-4-hydrogen',
+  questionsAsked: 8,
   ungroundedFigures: 0,
   outages: 0,
   refusalsCorrect: '4/4',
