@@ -143,7 +143,7 @@ Started 17 December 2026. Reckon is being rebuilt for **accountants who reconcil
 
 | Phase | Name | Status |
 |---|---|---|
-| N1 | Never lose or hide data | 🟡 Code complete and tested locally; migration and deploy pending |
+| N1 | Never lose or hide data | 🟡 Deployed 17 December 2026; click-through on the live site pending |
 | N2 | Honest matching — weak matches become suggestions a person confirms | ⚪ Next |
 | N3 | Accept real files — column mapping, date formats, Razorpay preset | ⚪ |
 | N4 | Clients and periods | ⚪ |
