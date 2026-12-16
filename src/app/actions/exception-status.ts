@@ -60,7 +60,9 @@ export async function setExceptionStatus(
   // nothing and errors nothing.
   const { data, error } = await client
     .from('exceptions')
-    .update({ status })
+    // The timestamp marks this as a person's answer, which is how the next run
+    // knows to carry it over.
+    .update({ status, status_set_at: new Date().toISOString() })
     .eq('id', exceptionId)
     .select('id');
 

@@ -19,11 +19,16 @@ import { normalizeRef } from '@/core/refs';
 import type { AdapterResult, RowError } from '@/core/adapters/types';
 import { DEFAULT_RECON_PARAMS } from '@/core/reconcile/config';
 import { reconcile } from '@/core/reconcile/engine';
+import { recordKey } from '@/core/reconcile/tiers';
 import type {
   Domain,
+  MatchDecision,
+  MatchStatus,
+  MatchTier,
   NormalizedRecord,
   RecordDetail,
   RecordSide,
+  ReconException,
   ReconResult,
   SettlementDetail,
 } from '@/core/types';
@@ -100,8 +105,9 @@ export async function ingestCsv(
 /**
  * Swaps one side's CSV rows for new ones, in a single transaction.
  *
- * Either every new row is stored and the old ones are gone, or nothing changed.
- * Records confirmed from documents are left alone; they did not come from the
+ * Either every new row is stored and the old ones are retired, or nothing
+ * changed. Retired rows are kept if a run has used them, so that run can still
+ * show what it was talking about, and deleted if none has. Records confirmed from documents are left alone; they did not come from the
  * file being replaced.
  *
  * ponytail: the whole side travels in one request, so the ceiling is the
@@ -112,7 +118,7 @@ export async function ingestCsv(
  * @returns How many rows were written.
  * @throws {Error} If nothing was saved, including when the dataset is not theirs.
  *
- * @see supabase/migrations/20261217000001_atomic_writes.sql
+ * @see docs/DATA_MODEL.md §4.8
  */
 export async function replaceCsvSide(
   client: SupabaseClient,
@@ -141,8 +147,12 @@ export async function replaceCsvSide(
   return data as number;
 }
 
+/** Columns needed to rebuild a {@link NormalizedRecord}. */
+export const RECORD_COLUMNS =
+  'id, external_ref, normalized_ref, txn_date, amount_minor, description, detail';
+
 /** Shape of a persisted record row as read back for reconciliation. */
-interface RecordRow {
+export interface RecordRow {
   readonly id: string;
   readonly external_ref: string;
   readonly normalized_ref: string;
@@ -159,7 +169,7 @@ interface RecordRow {
  * the engine emits refers to rows that can be looked up again — which is what
  * lets the Q&A agent trace an answer back to real data.
  */
-function toNormalizedRecord(row: RecordRow, side: RecordSide): NormalizedRecord {
+export function toNormalizedRecord(row: RecordRow, side: RecordSide): NormalizedRecord {
   return {
     id: row.id,
     side,
@@ -181,8 +191,10 @@ async function loadSide(
   const rows = await fetchAll<RecordRow>((from, to) =>
     client
       .from(tableForSide(side))
-      .select('id, external_ref, normalized_ref, txn_date, amount_minor, description, detail')
+      .select(RECORD_COLUMNS)
       .eq('dataset_id', datasetId)
+      // Rows from replaced files are kept for the runs that used them.
+      .is('superseded_at', null)
       // Ordered so the engine sees records in a stable sequence; without this the
       // database is free to return rows in any order and output could vary
       // between runs on identical data. Paging depends on it too.
@@ -191,6 +203,95 @@ async function loadSide(
       .range(from, to),
   );
   return rows.map((row) => toNormalizedRecord(row, side));
+}
+
+/** What a reviewer has already said about a dataset's records. */
+interface EarlierAnswers {
+  readonly decisions: readonly MatchDecision[];
+  /** Workflow status last chosen for a finding, by {@link exceptionKey}. */
+  readonly statusByKey: ReadonlyMap<string, string>;
+}
+
+/**
+ * Identifies a finding by its type and the records it is about.
+ *
+ * Built from what the records say rather than their ids, so a finding marked
+ * resolved stays resolved after the same file is uploaded again, and is raised
+ * afresh if any figure in it changes.
+ */
+function exceptionKey(
+  exception: ReconException,
+  keyOf: (recordId: string) => string,
+): string {
+  return JSON.stringify([
+    exception.type,
+    exception.sourceRecordIds.map(keyOf).sort(),
+    exception.ledgerEntryIds.map(keyOf).sort(),
+  ]);
+}
+
+/**
+ * Loads every answer a reviewer has given about this dataset, newest first.
+ *
+ * Only rows a person acted on carry a timestamp, so answers a run merely
+ * inherited are not read back as if they had been given twice.
+ */
+async function loadEarlierAnswers(
+  client: SupabaseClient,
+  datasetId: string,
+): Promise<EarlierAnswers> {
+  const [answers, statuses] = await Promise.all([
+    fetchAll<{
+      readonly status: MatchStatus;
+      readonly tier: MatchTier;
+      readonly source_keys: string[];
+      readonly ledger_keys: string[];
+    }>((from, to) =>
+      client
+        .from('matches')
+        .select('status, tier, source_keys, ledger_keys, recon_runs!inner(dataset_id)')
+        .eq('recon_runs.dataset_id', datasetId)
+        .not('decided_at', 'is', null)
+        .order('decided_at', { ascending: false })
+        .order('id')
+        .range(from, to),
+    ),
+    fetchAll<{ readonly record_key: string; readonly status: string }>((from, to) =>
+      client
+        .from('exceptions')
+        .select('record_key, status, recon_runs!inner(dataset_id)')
+        .eq('recon_runs.dataset_id', datasetId)
+        .not('status_set_at', 'is', null)
+        .order('status_set_at', { ascending: false })
+        .order('id')
+        .range(from, to),
+    ),
+  ]);
+
+  const decisions: MatchDecision[] = [];
+  const answered = new Set<string>();
+  for (const answer of answers) {
+    const key = JSON.stringify([[...answer.source_keys].sort(), [...answer.ledger_keys].sort()]);
+    // Newest first, so a later answer about the same records is the one kept.
+    if (answered.has(key)) continue;
+    answered.add(key);
+    // Reopened: the last thing the person said was "ask me again".
+    if (answer.status !== 'accepted' && answer.status !== 'rejected') continue;
+    // A hand-made pair taken apart is an undo too, not a "never pair these".
+    if (answer.tier === 'MANUAL' && answer.status === 'rejected') continue;
+    decisions.push({
+      sourceKeys: answer.source_keys,
+      ledgerKeys: answer.ledger_keys,
+      verdict: answer.status,
+      tier: answer.tier,
+    });
+  }
+
+  const statusByKey = new Map<string, string>();
+  for (const row of statuses) {
+    if (!statusByKey.has(row.record_key)) statusByKey.set(row.record_key, row.status);
+  }
+  return { decisions, statusByKey };
 }
 
 /** A completed reconciliation run. */
@@ -207,6 +308,9 @@ export interface RunSummary {
  * it. A result therefore stays explicable months later, after someone has
  * retuned the defaults.
  *
+ * Answers a reviewer gave in earlier runs are applied again, as long as the
+ * records they were about have not changed.
+ *
  * The run and everything it found are saved in one transaction. A run stored
  * without its exceptions would read as a clean result.
  *
@@ -220,9 +324,10 @@ export async function runReconciliation(
 ): Promise<RunSummary> {
   const { datasetId, domain } = options;
 
-  const [source, ledger] = await Promise.all([
+  const [source, ledger, earlier] = await Promise.all([
     loadSide(client, datasetId, 'source'),
     loadSide(client, datasetId, 'ledger'),
+    loadEarlierAnswers(client, datasetId),
   ]);
 
   if (source.length === 0 && ledger.length === 0) {
@@ -230,8 +335,31 @@ export async function runReconciliation(
   }
 
   const started = Date.now();
-  const result = reconcile({ domain, source, ledger, params: DEFAULT_RECON_PARAMS });
+  const result = reconcile({
+    domain,
+    source,
+    ledger,
+    params: DEFAULT_RECON_PARAMS,
+    decisions: earlier.decisions,
+  });
   const durationMs = Date.now() - started;
+
+  const keyById = new Map([...source, ...ledger].map((record) => [record.id, recordKey(record)]));
+  const keyOf = (recordId: string): string => keyById.get(recordId) ?? '';
+  const exceptionRow = (exception: ReconException) => {
+    const key = exceptionKey(exception, keyOf);
+    return {
+      type: exception.type,
+      severity: exception.severity,
+      source_record_ids: exception.sourceRecordIds,
+      ledger_entry_ids: exception.ledgerEntryIds,
+      stated_reason: exception.statedReason,
+      evidence: encodeForJsonb(exception.evidence),
+      suggested_action: exception.suggestedAction ?? null,
+      record_key: key,
+      status: earlier.statusByKey.get(key) ?? 'flagged',
+    };
+  };
 
   const { data: runId, error } = await client.rpc('save_recon_run', {
     p_dataset_id: datasetId,
@@ -240,6 +368,7 @@ export async function runReconciliation(
       source_count: result.stats.sourceCount,
       ledger_count: result.stats.ledgerCount,
       matched_count: result.stats.matchedCount,
+      suggested_count: result.stats.suggestedCount,
       exception_count: result.stats.exceptionCount,
       match_rate: result.stats.matchRate,
       duration_ms: durationMs,
@@ -248,19 +377,15 @@ export async function runReconciliation(
       source_record_ids: match.sourceRecordIds,
       ledger_entry_ids: match.ledgerEntryIds,
       tier: match.tier,
+      status: match.status,
+      source_keys: match.sourceRecordIds.map(keyOf),
+      ledger_keys: match.ledgerEntryIds.map(keyOf),
       amount_delta_minor: match.amountDeltaMinor.toString(),
       day_delta: match.dayDelta,
       rationale: match.rationale,
+      if_rejected: match.ifRejected.map(exceptionRow),
     })),
-    p_exceptions: result.exceptions.map((exception) => ({
-      type: exception.type,
-      severity: exception.severity,
-      source_record_ids: exception.sourceRecordIds,
-      ledger_entry_ids: exception.ledgerEntryIds,
-      stated_reason: exception.statedReason,
-      evidence: encodeForJsonb(exception.evidence),
-      suggested_action: exception.suggestedAction ?? null,
-    })),
+    p_exceptions: result.exceptions.map(exceptionRow),
   });
   if (error !== null) throw new Error(`Could not save the run: ${error.message}`);
 
