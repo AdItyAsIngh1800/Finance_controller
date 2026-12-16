@@ -91,8 +91,6 @@ export default async function ReviewPage({
 
       return {
         extractionId: row.id,
-        datasetId: id,
-        side: document?.side ?? 'source',
         documentUrl,
         mimeType: document?.mime_type ?? 'application/pdf',
         status: row.status,

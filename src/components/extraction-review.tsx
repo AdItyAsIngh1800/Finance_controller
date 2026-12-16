@@ -28,8 +28,6 @@ export interface ReviewField {
 /** An extraction awaiting review. */
 export interface ReviewItem {
   readonly extractionId: string;
-  readonly datasetId: string;
-  readonly side: 'source' | 'ledger';
   readonly documentUrl: string | null;
   readonly mimeType: string;
   readonly status: string;
@@ -56,12 +54,7 @@ export function ExtractionReview({ item }: { readonly item: ReviewItem }) {
     const response = await fetch('/api/extract/confirm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        extractionId: item.extractionId,
-        datasetId: item.datasetId,
-        side: item.side,
-        confirmed: values,
-      }),
+      body: JSON.stringify({ extractionId: item.extractionId, confirmed: values }),
     });
     const payload = (await response.json()) as { error?: string };
     if (!response.ok) {

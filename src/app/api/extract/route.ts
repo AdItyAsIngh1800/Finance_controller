@@ -179,9 +179,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     try {
       promotedRecordId = await promoteExtraction(client, {
         extractionId,
-        datasetId,
         userId: user.id,
-        side,
         confirmed,
       });
     } catch (cause) {

@@ -35,11 +35,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const client = await createClient();
 
   // RLS scopes the update, so an extraction belonging to someone else matches
-  // no row and reports as not found — which is what it should look like.
+  // no row and reports as not found — which is what it should look like. One
+  // already in the ledger is excluded too: marking it discarded would leave its
+  // record counting toward every run with nothing to show where it came from.
   const { data, error } = await client
     .from('extractions')
     .update({ status: 'rejected' })
     .eq('id', extractionId)
+    .neq('status', 'confirmed')
     .select('id')
     .maybeSingle();
 
@@ -50,7 +53,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
   }
   if (data === null) {
-    return NextResponse.json({ error: 'Extraction not found.' }, { status: 404 });
+    return NextResponse.json(
+      { error: 'That document is not waiting for review.' },
+      { status: 404 },
+    );
   }
 
   return NextResponse.json({ extractionId, status: 'rejected' });

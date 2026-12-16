@@ -10,7 +10,6 @@
  */
 
 import { NextResponse, type NextRequest } from 'next/server';
-import { isRecordSide } from '@/core/taxonomy';
 import { promoteExtraction } from '@/lib/pipeline';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 
@@ -18,12 +17,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const user = await getCurrentUser();
   if (user === null) return NextResponse.json({ error: 'Not signed in.' }, { status: 401 });
 
-  let body: {
-    extractionId?: unknown;
-    datasetId?: unknown;
-    side?: unknown;
-    confirmed?: unknown;
-  };
+  let body: { extractionId?: unknown; confirmed?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -31,15 +25,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   const extractionId = String(body.extractionId ?? '');
-  const datasetId = String(body.datasetId ?? '');
-  const side = String(body.side ?? '');
   const confirmed = body.confirmed;
 
-  if (extractionId.length === 0 || datasetId.length === 0) {
-    return NextResponse.json({ error: 'extractionId and datasetId are required.' }, { status: 400 });
-  }
-  if (!isRecordSide(side)) {
-    return NextResponse.json({ error: `Unknown side: ${side}` }, { status: 400 });
+  if (extractionId.length === 0) {
+    return NextResponse.json({ error: 'extractionId is required.' }, { status: 400 });
   }
   if (confirmed === null || typeof confirmed !== 'object') {
     return NextResponse.json({ error: 'Confirmed field values are required.' }, { status: 400 });
@@ -55,9 +44,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     const recordId = await promoteExtraction(await createClient(), {
       extractionId,
-      datasetId,
       userId: user.id,
-      side,
       confirmed: values,
     });
     return NextResponse.json({ recordId });

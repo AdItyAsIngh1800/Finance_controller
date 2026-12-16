@@ -267,56 +267,72 @@ export async function runReconciliation(
   return { runId: runId as string, result };
 }
 
+/** Postgres error code for a broken unique constraint. */
+const UNIQUE_VIOLATION = '23505';
+
+/** An extraction joined to the document it was read from. */
+interface ExtractionOrigin {
+  readonly status: string;
+  readonly documents: {
+    readonly dataset_id: string;
+    readonly side: RecordSide;
+    readonly datasets: { readonly domain: string };
+  };
+}
+
 /**
- * Promotes a reviewed extraction into a ledger record.
+ * Promotes an extraction into a ledger record.
  *
- * This is the only path by which extracted data enters reconciliation, and it
- * refuses to run unless a human has confirmed the extraction. That refusal is
- * the confidence gate expressed as control flow rather than as a warning label:
- * a low-confidence reading cannot reach the engine even if something else in
- * the application asks for it.
+ * This is the only path by which extracted data enters reconciliation. Callers
+ * reach it in two ways: automatically, when every field cleared the confidence
+ * gate, or after a person has confirmed the values on the review screen.
+ *
+ * Where the record goes is read from the stored document, never from the
+ * caller, so a document cannot be filed into a dataset it was not uploaded to.
+ *
+ * One extraction produces at most one record. That is enforced by a unique
+ * index rather than by checking first, because two confirmations arriving
+ * together would both pass a check.
  *
  * Amounts are re-parsed here with `parseMinor` rather than trusted as read. The
  * model returns strings; this is where they become money, and anything that
  * cannot be represented exactly is rejected rather than rounded.
  *
  * @param client - Supabase client bound to the signed-in user's session.
- * @param options - The extraction to promote, and where it belongs.
+ * @param options - The extraction to promote, its owner, and its final values.
  * @returns The id of the created record.
- * @throws {Error} If the extraction is absent, unconfirmed, or unparseable.
+ * @throws {Error} If the extraction is absent, discarded, already in the
+ *   ledger, or unparseable.
  */
 export async function promoteExtraction(
   client: SupabaseClient,
   options: {
     readonly extractionId: string;
-    readonly datasetId: string;
     readonly userId: string;
-    readonly side: RecordSide;
     /** Field values as confirmed by the reviewer, which may differ from the model's. */
     readonly confirmed: Readonly<Record<string, string>>;
   },
 ): Promise<string> {
-  const { extractionId, datasetId, userId, side, confirmed } = options;
+  const { extractionId, userId, confirmed } = options;
 
-  const { data: extraction, error: readError } = await client
+  const { data, error: readError } = await client
     .from('extractions')
-    .select('id, status')
+    .select('status, documents!inner(dataset_id, side, datasets!inner(domain))')
     .eq('id', extractionId)
     .maybeSingle();
 
   if (readError !== null) throw new Error(`Could not read the extraction: ${readError.message}`);
-  if (extraction === null) throw new Error('Extraction not found.');
+  if (data === null) throw new Error('Extraction not found.');
+  const { status, documents: document } = data as unknown as ExtractionOrigin;
+
+  if (status === 'rejected') {
+    throw new Error('This document was discarded. Upload it again to use it.');
+  }
 
   // The detail payload built below is a SettlementDetail. Checked here as well
   // as at the endpoint because this function is the only path into the ledger,
   // and a guard on the sole entrance is worth more than one on the doorbell.
-  const { data: dataset } = await client
-    .from('datasets')
-    .select('domain')
-    .eq('id', datasetId)
-    .maybeSingle();
-  if (dataset === null) throw new Error('Dataset not found.');
-  if ((dataset as { domain: string }).domain !== 'settlement') {
+  if (document.datasets.domain !== 'settlement') {
     throw new Error(
       'Extractions can only be promoted into a settlement dataset. ' +
         'Bank records are ingested as CSV.',
@@ -349,10 +365,10 @@ export async function promoteExtraction(
   };
 
   const { data: inserted, error: insertError } = await client
-    .from(tableForSide(side))
+    .from(tableForSide(document.side))
     .insert({
       user_id: userId,
-      dataset_id: datasetId,
+      dataset_id: document.dataset_id,
       external_ref: reference,
       normalized_ref: normalizeRef(reference),
       txn_date: date,
@@ -365,10 +381,14 @@ export async function promoteExtraction(
     .select('id')
     .single();
 
-  if (insertError !== null || inserted === null) {
+  const alreadyPromoted = insertError?.code === UNIQUE_VIOLATION;
+  if (!alreadyPromoted && (insertError !== null || inserted === null)) {
     throw new Error(`Could not create the record: ${insertError?.message ?? 'no row returned'}`);
   }
 
+  // Also runs when the record already existed. If an earlier attempt stored the
+  // record and then failed right here, the document would otherwise sit in the
+  // review queue with no way to clear it.
   const { error: statusError } = await client
     .from('extractions')
     .update({ status: 'confirmed' })
@@ -377,5 +397,6 @@ export async function promoteExtraction(
     throw new Error(`Record created but the extraction status was not updated: ${statusError.message}`);
   }
 
+  if (alreadyPromoted) throw new Error('This document is already in the ledger.');
   return (inserted as { id: string }).id;
 }
