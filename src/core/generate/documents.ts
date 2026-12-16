@@ -15,7 +15,7 @@
  */
 
 import { absMinor, formatMinor, type Minor } from '../money';
-import type { NormalizedRecord, SettlementDetail } from '../types';
+import type { NormalizedRecord, FullSettlementDetail } from '../types';
 
 /** Formats an amount the way a printed statement sets it, with a space after the symbol. */
 function money(amount: Minor): string {
@@ -46,7 +46,8 @@ export function settlementStatementHtml(
   if (record.detail.kind !== 'settlement') {
     throw new TypeError(`Expected a settlement record, received "${record.detail.kind}".`);
   }
-  const detail: SettlementDetail = record.detail;
+  // The generators state every figure; only uploaded files leave some out.
+  const detail = record.detail as FullSettlementDetail;
   const processor = options.processor ?? 'Northwind Payments';
 
   // Deductions print as positive figures in a "less" column, wrapped in

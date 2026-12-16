@@ -92,22 +92,29 @@ export interface FeeLine {
  * `net = gross − fees − refunds − chargebacks` and raises `FEE_VARIANCE` when
  * it does not hold. That check is pure arithmetic, and is the clearest
  * demonstration that reconciliation needs no model.
+ *
+ * A figure the file does not carry is left out rather than set to zero. Books
+ * that list only a net amount have not claimed "no refund was made", and a
+ * finding that said so would be accusing them of something they never stated.
  */
 export interface SettlementDetail {
   readonly kind: 'settlement';
   /** Total sale value before any deduction. */
-  readonly grossMinor: Minor;
+  readonly grossMinor?: Minor;
   /** Total of all fee lines. */
-  readonly feesMinor: Minor;
+  readonly feesMinor?: Minor;
   /** Refunds netted out of this payout. */
-  readonly refundsMinor: Minor;
+  readonly refundsMinor?: Minor;
   /** Chargebacks netted out of this payout. */
-  readonly chargebacksMinor: Minor;
-  /** Amount actually paid out. */
+  readonly chargebacksMinor?: Minor;
+  /** Amount actually paid out. Usually, but not always, the amount compared. */
   readonly netMinor: Minor;
   /** Itemised breakdown of {@link feesMinor}. */
   readonly feeLines: readonly FeeLine[];
 }
+
+/** A breakdown with every figure given, as the generated test data always has. */
+export type FullSettlementDetail = Required<SettlementDetail>;
 
 /**
  * Domain payload for bank-statement records.

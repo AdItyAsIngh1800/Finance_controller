@@ -13,7 +13,7 @@
  * @module
  */
 
-import { absMinor, formatMinor } from '../core/money';
+import { absMinor, formatMinor, formatStated } from '../core/money';
 import type { EvidenceLine, MatchStatus, NormalizedRecord, ReconResult, SettlementDetail } from '../core/types';
 import { MATCH_STATUS_MEANING, readSearchTerm, type ReconDataSource } from './agent-tools';
 
@@ -119,14 +119,14 @@ export function createFixtureDataSource(
         return {
           reference: record.externalRef,
           date: record.date,
-          gross: formatMinor(detail.grossMinor),
-          fees: formatMinor(detail.feesMinor),
+          gross: formatStated(detail.grossMinor),
+          fees: formatStated(detail.feesMinor),
           feeLines: detail.feeLines.map((line) => ({
             label: line.label,
             amount: formatMinor(line.amountMinor),
           })),
-          refunds: formatMinor(detail.refundsMinor),
-          chargebacks: formatMinor(detail.chargebacksMinor),
+          refunds: formatStated(detail.refundsMinor),
+          chargebacks: formatStated(detail.chargebacksMinor),
           net: formatMinor(detail.netMinor),
         };
       };

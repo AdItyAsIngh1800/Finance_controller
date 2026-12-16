@@ -30,7 +30,15 @@
  */
 
 import { daysBetween } from '../dates';
-import { absMinor, formatMinor, subMinor, sumMinor, toMinor, type Minor } from '../money';
+import {
+  ZERO_MINOR,
+  absMinor,
+  formatMinor,
+  subMinor,
+  sumMinor,
+  toMinor,
+  type Minor,
+} from '../money';
 import { refLineage } from '../refs';
 import { EXCEPTION_SEVERITY, SEVERITY_RANK } from '../taxonomy';
 import type {
@@ -179,19 +187,43 @@ function settlementEvidence(source: NormalizedRecord, ledger: NormalizedRecord):
   }
   const s = source.detail;
   const l = ledger.detail;
-  const line = (label: string, a: Minor, b: Minor): EvidenceLine => ({
-    label,
-    sourceMinor: a,
-    ledgerMinor: b,
-    note: a === b ? undefined : 'differs',
-  });
+  /** One row, or none when neither file gives the figure. */
+  const line = (label: string, a: Minor | undefined, b: Minor | undefined): EvidenceLine[] => {
+    if (a === undefined && b === undefined) return [];
+    const missing = a === undefined ? 'source' : b === undefined ? 'ledger' : null;
+    return [
+      {
+        label,
+        ...(a === undefined ? {} : { sourceMinor: a }),
+        ...(b === undefined ? {} : { ledgerMinor: b }),
+        note: missing !== null ? `not stated by the ${missing}` : a === b ? undefined : 'differs',
+      },
+    ];
+  };
   return [
-    line('Gross', s.grossMinor, l.grossMinor),
-    line('Fees', s.feesMinor, l.feesMinor),
-    line('Refunds', s.refundsMinor, l.refundsMinor),
-    line('Chargebacks', s.chargebacksMinor, l.chargebacksMinor),
-    line('Net', s.netMinor, l.netMinor),
+    ...line('Gross', s.grossMinor, l.grossMinor),
+    ...line('Fees', s.feesMinor, l.feesMinor),
+    ...line('Refunds', s.refundsMinor, l.refundsMinor),
+    ...line('Chargebacks', s.chargebacksMinor, l.chargebacksMinor),
+    ...line('Net', s.netMinor, l.netMinor),
   ];
+}
+
+/**
+ * Finds a deduction that accounts for the whole gap between two records.
+ *
+ * @returns Whether the ledger disagrees about it or simply does not show it, or
+ *   `null` when this deduction does not explain the gap.
+ */
+function deductionExplaining(
+  gap: Minor,
+  source: Minor | undefined,
+  ledger: Minor | undefined,
+): { readonly amount: Minor; readonly ledgerStates: boolean } | null {
+  if (source === undefined) return null;
+  const amount = subMinor(source, ledger ?? ZERO_MINOR);
+  if (amount === 0n || absMinor(amount) !== gap) return null;
+  return { amount: absMinor(amount), ledgerStates: ledger !== undefined };
 }
 
 /**
@@ -208,28 +240,49 @@ function explainMismatch(source: NormalizedRecord, ledger: NormalizedRecord): st
     `ledger expects ${formatMinor(ledger.amountMinor)}, a difference of ${formatMinor(gap)}.`;
 
   if (source.detail.kind !== 'settlement' || ledger.detail.kind !== 'settlement') return generic;
+  // Deductions separate the sale from the payout. When sale amounts are being
+  // compared, a deduction of the same size is a coincidence, not the reason.
+  if (
+    source.amountMinor !== source.detail.netMinor ||
+    ledger.amountMinor !== ledger.detail.netMinor
+  ) {
+    return generic;
+  }
 
-  const refundGap = subMinor(source.detail.refundsMinor, ledger.detail.refundsMinor);
-  if (refundGap !== 0n && absMinor(refundGap) === gap) {
+  /** The wording for a file that has no such column, and so denies nothing. */
+  const unstated = (amount: Minor, what: string): string =>
+    `${source.externalRef}: the two sides are ${formatMinor(gap)} apart, which equals the ` +
+    `${what} of ${formatMinor(amount)} the processor deducted. The ledger file does not ` +
+    `show ${what === 'fees' ? 'fees' : `${what}s`}, so check it there.`;
+
+  const refund = deductionExplaining(gap, source.detail.refundsMinor, ledger.detail.refundsMinor);
+  if (refund !== null) {
+    if (!refund.ledgerStates) return unstated(refund.amount, 'refund');
     return (
-      `${source.externalRef}: the processor netted a refund of ${formatMinor(absMinor(refundGap))} ` +
+      `${source.externalRef}: the processor netted a refund of ${formatMinor(refund.amount)} ` +
       `out of this payout that the ledger never recorded, leaving the two sides ` +
       `${formatMinor(gap)} apart.`
     );
   }
 
-  const chargebackGap = subMinor(source.detail.chargebacksMinor, ledger.detail.chargebacksMinor);
-  if (chargebackGap !== 0n && absMinor(chargebackGap) === gap) {
+  const chargeback = deductionExplaining(
+    gap,
+    source.detail.chargebacksMinor,
+    ledger.detail.chargebacksMinor,
+  );
+  if (chargeback !== null) {
+    if (!chargeback.ledgerStates) return unstated(chargeback.amount, 'chargeback');
     return (
-      `${source.externalRef}: a chargeback of ${formatMinor(absMinor(chargebackGap))} was deducted ` +
+      `${source.externalRef}: a chargeback of ${formatMinor(chargeback.amount)} was deducted ` +
       `from this payout but is absent from the ledger.`
     );
   }
 
-  const feeGap = subMinor(source.detail.feesMinor, ledger.detail.feesMinor);
-  if (feeGap !== 0n && absMinor(feeGap) === gap) {
+  const fee = deductionExplaining(gap, source.detail.feesMinor, ledger.detail.feesMinor);
+  if (fee !== null) {
+    if (!fee.ledgerStates) return unstated(fee.amount, 'fees');
     return (
-      `${source.externalRef}: the processor charged ${formatMinor(absMinor(feeGap))} more in fees ` +
+      `${source.externalRef}: the processor charged ${formatMinor(fee.amount)} more in fees ` +
       `than the ledger anticipated.`
     );
   }
@@ -666,9 +719,14 @@ export function reconcile(input: ReconInput): ReconResult {
     for (const record of allSources) {
       if (record.detail.kind !== 'settlement') continue;
       const detail: SettlementDetail = record.detail;
+      // Without both figures there is no arithmetic to check. Reading a missing
+      // sale amount as zero would flag every row of a net-only file.
+      if (detail.grossMinor === undefined || detail.feesMinor === undefined) continue;
+      const refundsMinor = detail.refundsMinor ?? ZERO_MINOR;
+      const chargebacksMinor = detail.chargebacksMinor ?? ZERO_MINOR;
       const implied = subMinor(
-        subMinor(subMinor(detail.grossMinor, detail.feesMinor), detail.refundsMinor),
-        detail.chargebacksMinor,
+        subMinor(subMinor(detail.grossMinor, detail.feesMinor), refundsMinor),
+        chargebacksMinor,
       );
       if (implied === detail.netMinor) continue;
       exceptions.push(
@@ -681,8 +739,8 @@ export function reconcile(input: ReconInput): ReconResult {
           [
             { label: 'Gross', sourceMinor: detail.grossMinor },
             { label: 'Fees', sourceMinor: detail.feesMinor },
-            { label: 'Refunds', sourceMinor: detail.refundsMinor },
-            { label: 'Chargebacks', sourceMinor: detail.chargebacksMinor },
+            { label: 'Refunds', sourceMinor: refundsMinor },
+            { label: 'Chargebacks', sourceMinor: chargebacksMinor },
             { label: 'Stated net', sourceMinor: detail.netMinor },
             {
               label: 'Implied net',

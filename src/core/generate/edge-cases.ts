@@ -697,7 +697,7 @@ export const EDGE_CASES: readonly EdgeCase[] = [
     name: 'minimal-columns',
     domain: 'settlement',
     category: 'domain quirk',
-    what: 'A settlement export carrying only the three required columns. It parses and matches, but every source row raises a fee variance: an absent `gross` reads as zero, so the settlement identity cannot hold. Worth knowing before someone uploads a trimmed export and reads a queue of findings that are artefacts of the file, not the data.',
+    what: 'A settlement export carrying only the three required columns. It parses and matches, and raises nothing: with no sale amount and no fees in the file there is no arithmetic to check. It used to flag every row, because a missing sale amount was read as zero.',
     sourceCsv: csv(
       'order_ref,txn_date,net',
       'ORD-9J01,2026-08-01,970.00',
@@ -714,7 +714,7 @@ export const EDGE_CASES: readonly EdgeCase[] = [
       ledgerRecords: 2,
       ledgerErrors: 0,
       matches: 2,
-      exceptions: { FEE_VARIANCE: 2 },
+      exceptions: {},
     },
   },
   {

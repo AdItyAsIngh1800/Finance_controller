@@ -216,6 +216,18 @@ export function toDecimalString(value: Minor): string {
   return `${negative ? '-' : ''}${whole}.${fraction}`;
 }
 
+/**
+ * Formats an amount that a file may not have given.
+ *
+ * Says so in words, because `₹0.00` would claim the file stated a zero.
+ *
+ * @param value - The amount, or `undefined` when the file had none.
+ * @returns A display string, or `'not stated'`.
+ */
+export function formatStated(value: Minor | undefined): string {
+  return value === undefined ? 'not stated' : formatMinor(value);
+}
+
 /** Adds two amounts. */
 export function addMinor(a: Minor, b: Minor): Minor {
   return (a + b) as Minor;

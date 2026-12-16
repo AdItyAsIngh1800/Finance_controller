@@ -11,31 +11,31 @@
  */
 
 import { isIsoDate } from '../dates';
-import { MoneyParseError, parseMinor, toMinor, type Minor } from '../money';
+import { MoneyParseError, ZERO_MINOR, parseMinor, sumMinor, type Minor } from '../money';
 import { normalizeRef } from '../refs';
 import type { FeeLine, NormalizedRecord, RecordSide, SettlementDetail } from '../types';
 import { columnReader, missingColumns, parseCsv, type CsvRow, type CsvTable } from './csv';
-import type { AdapterResult, RowError } from './types';
+import type { AdapterResult, RowError, TableOptions } from './types';
 
 /** Columns without which the file cannot be interpreted at all. */
-const REQUIRED_COLUMNS = ['order_ref', 'txn_date', 'net'] as const;
+export const SETTLEMENT_REQUIRED_COLUMNS = ['order_ref', 'txn_date', 'net'] as const;
 
 /**
- * Reads an optional monetary column, defaulting to zero.
+ * Reads an optional monetary column.
  *
- * Absent and blank are treated as zero because real exports omit columns that
- * do not apply — a payout with no chargeback simply has no chargeback figure.
- * A *present but unparseable* value is an error, not a zero: silently reading
- * `"N/A"` as nothing would understate a discrepancy.
+ * Absent and blank come back as `undefined`, not zero: the file has not stated a
+ * figure, and the engine must not claim it has. A *present but unparseable*
+ * value is an error: silently reading `"N/A"` as nothing would hide a
+ * discrepancy.
  */
 function optionalAmount(
   read: (row: CsvRow, column: string) => string | undefined,
   row: CsvRow,
   column: string,
   errors: RowError[],
-): Minor {
+): Minor | undefined {
   const raw = read(row, column);
-  if (raw === undefined || raw.trim().length === 0) return toMinor(0n);
+  if (raw === undefined || raw.trim().length === 0) return undefined;
   try {
     return parseMinor(raw);
   } catch (error) {
@@ -44,7 +44,7 @@ function optionalAmount(
       column,
       reason: error instanceof MoneyParseError ? error.message : String(error),
     });
-    return toMinor(0n);
+    return undefined;
   }
 }
 
@@ -67,7 +67,27 @@ export function parseSettlementCsv(text: string, side: RecordSide): AdapterResul
     };
   }
 
-  const absent = missingColumns(table, REQUIRED_COLUMNS);
+  return readSettlementTable(table, side);
+}
+
+/**
+ * Converts a table in the app's own settlement layout into records.
+ *
+ * Split from {@link parseSettlementCsv} so a file in some other layout can be
+ * rearranged into this one first and then go through exactly the same checks.
+ *
+ * @param table - Rows under the app's own column names. `compared_amount`, set
+ *   only by `columns.ts`, overrides `net` as the figure to reconcile on.
+ * @param side - Which side of the reconciliation this file represents.
+ * @param options - Differences for a rearranged file.
+ * @returns Records converted, plus an error for each row that could not be.
+ */
+export function readSettlementTable(
+  table: CsvTable,
+  side: RecordSide,
+  options: TableOptions = {},
+): AdapterResult {
+  const absent = missingColumns(table, SETTLEMENT_REQUIRED_COLUMNS);
   if (absent.length > 0) {
     // Reported once against the header rather than repeated per row: the file
     // has the wrong shape, which is a single problem.
@@ -76,7 +96,7 @@ export function parseSettlementCsv(text: string, side: RecordSide): AdapterResul
       errors: [
         {
           lineNumber: 1,
-          reason: `missing required column(s): ${absent.join(', ')}. Expected at least ${REQUIRED_COLUMNS.join(', ')}.`,
+          reason: `missing required column(s): ${absent.join(', ')}. Expected at least ${SETTLEMENT_REQUIRED_COLUMNS.join(', ')}.`,
         },
       ],
     };
@@ -90,7 +110,7 @@ export function parseSettlementCsv(text: string, side: RecordSide): AdapterResul
     const rowErrorCount = errors.length;
 
     const externalRef = (read(row, 'order_ref') ?? '').trim();
-    if (externalRef.length === 0) {
+    if (externalRef.length === 0 && options.allowBlankReference !== true) {
       errors.push({ lineNumber: row.lineNumber, column: 'order_ref', reason: 'reference is empty' });
     }
 
@@ -103,7 +123,7 @@ export function parseSettlementCsv(text: string, side: RecordSide): AdapterResul
       });
     }
 
-    let netMinor: Minor = toMinor(0n);
+    let netMinor: Minor = ZERO_MINOR;
     const rawNet = (read(row, 'net') ?? '').trim();
     try {
       netMinor = parseMinor(rawNet);
@@ -129,21 +149,29 @@ export function parseSettlementCsv(text: string, side: RecordSide): AdapterResul
     const feesMinor =
       rawFeesTotal.length > 0
         ? optionalAmount(read, row, 'fees_total', errors)
-        : ((commission + gateway) as Minor);
+        : commission === undefined && gateway === undefined
+          ? undefined
+          : sumMinor([commission ?? ZERO_MINOR, gateway ?? ZERO_MINOR]);
+    const comparedMinor = optionalAmount(read, row, 'compared_amount', errors);
 
     // Skip constructing a record if this row produced any error.
     if (errors.length > rowErrorCount) continue;
 
+    const [commissionLabel, gatewayLabel] = options.feeLabels ?? [
+      'Platform commission',
+      'Payment gateway',
+    ];
     const feeLines: FeeLine[] = [];
-    if (commission !== 0n) feeLines.push({ label: 'Platform commission', amountMinor: commission });
-    if (gateway !== 0n) feeLines.push({ label: 'Payment gateway', amountMinor: gateway });
+    if (commission) feeLines.push({ label: commissionLabel, amountMinor: commission });
+    if (gateway) feeLines.push({ label: gatewayLabel, amountMinor: gateway });
 
     const detail: SettlementDetail = {
       kind: 'settlement',
-      grossMinor,
-      feesMinor,
-      refundsMinor,
-      chargebacksMinor,
+      // Left out, not set to undefined, so a stored record reads back the same.
+      ...(grossMinor === undefined ? {} : { grossMinor }),
+      ...(feesMinor === undefined ? {} : { feesMinor }),
+      ...(refundsMinor === undefined ? {} : { refundsMinor }),
+      ...(chargebacksMinor === undefined ? {} : { chargebacksMinor }),
       netMinor,
       feeLines,
     };
@@ -156,7 +184,7 @@ export function parseSettlementCsv(text: string, side: RecordSide): AdapterResul
       externalRef,
       normalizedRef: normalizeRef(externalRef),
       date,
-      amountMinor: netMinor,
+      amountMinor: comparedMinor ?? netMinor,
       description: (read(row, 'description') ?? '').trim(),
       detail,
     });

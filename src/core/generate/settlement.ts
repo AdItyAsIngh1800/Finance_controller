@@ -18,7 +18,7 @@ import { addDays } from '../dates';
 import { basisPointsOf, subMinor, sumMinor, toMinor, type Minor } from '../money';
 import { normalizeRef } from '../refs';
 import type { CleanPair, GeneratedDataset, GenerateOptions, PlantedDiscrepancy } from './manifest';
-import type { FeeLine, NormalizedRecord, SettlementDetail } from '../types';
+import type { FeeLine, FullSettlementDetail, NormalizedRecord } from '../types';
 import {
   applyReferenceVariance,
   at,
@@ -88,7 +88,7 @@ function buildDetail(
   grossMinor: Minor,
   refundsMinor: Minor,
   chargebacksMinor: Minor,
-): SettlementDetail {
+): FullSettlementDetail {
   const commission = basisPointsOf(grossMinor, COMMISSION_BPS);
   const gateway = basisPointsOf(grossMinor, GATEWAY_BPS);
   const feeLines: readonly FeeLine[] = [
@@ -134,7 +134,7 @@ function buildDetail(
  */
 function harmoniseSettlementDetail(record: NormalizedRecord): NormalizedRecord {
   if (record.detail.kind !== 'settlement') return record;
-  const detail = record.detail;
+  const detail = record.detail as FullSettlementDetail;
   if (detail.netMinor === record.amountMinor) return record;
 
   const drift = subMinor(detail.netMinor, record.amountMinor);
@@ -263,7 +263,7 @@ export function generateSettlementDataset(
     const pair = at(pairs, nextIndex());
     const source = at(pair.sourceRecords, 0);
     const ledger = at(pair.ledgerRecords, 0);
-    const detail = source.detail as SettlementDetail;
+    const detail = source.detail as FullSettlementDetail;
     // Overstate fees while leaving `net` untouched, so the record still matches
     // its counterpart on amount and only the internal identity breaks. This
     // isolates FEE_VARIANCE from AMOUNT_MISMATCH.

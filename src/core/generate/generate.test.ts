@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { subMinor, sumMinor, type Minor } from '../money';
-import type { NormalizedRecord, SettlementDetail } from '../types';
+import type { NormalizedRecord, FullSettlementDetail } from '../types';
 import { DEFAULT_BANK_OPTIONS, generateBankDataset } from './bank';
 import { bankToCsv, settlementToCsv, toCsv } from './csv';
 import type { GeneratedDataset, GenerateOptions } from './manifest';
@@ -182,7 +182,7 @@ describe('settlement arithmetic', () => {
   it('balances net = gross - fees - refunds - chargebacks on every clean record', () => {
     for (const record of dataset.source) {
       if (feeVarianceIds.has(record.id)) continue;
-      const detail = record.detail as SettlementDetail;
+      const detail = record.detail as FullSettlementDetail;
       const expected = subMinor(
         subMinor(subMinor(detail.grossMinor, detail.feesMinor), detail.refundsMinor),
         detail.chargebacksMinor,
@@ -195,7 +195,7 @@ describe('settlement arithmetic', () => {
     expect(feeVarianceIds.size).toBeGreaterThan(0);
     for (const record of dataset.source) {
       if (!feeVarianceIds.has(record.id)) continue;
-      const detail = record.detail as SettlementDetail;
+      const detail = record.detail as FullSettlementDetail;
       const implied = subMinor(
         subMinor(subMinor(detail.grossMinor, detail.feesMinor), detail.refundsMinor),
         detail.chargebacksMinor,
@@ -209,7 +209,7 @@ describe('settlement arithmetic', () => {
     // counterpart on amount, so FEE_VARIANCE is isolated from AMOUNT_MISMATCH.
     for (const record of dataset.source) {
       if (!feeVarianceIds.has(record.id)) continue;
-      const detail = record.detail as SettlementDetail;
+      const detail = record.detail as FullSettlementDetail;
       const itemised = sumMinor(detail.feeLines.map((line) => line.amountMinor));
       expect(detail.feesMinor).not.toBe(itemised);
     }
@@ -244,8 +244,8 @@ describe('showcase discrepancy', () => {
   it('attributes the gap to a refund the ledger never recorded', () => {
     const source = findByRef(dataset.source) as NormalizedRecord;
     const ledger = findByRef(dataset.ledger) as NormalizedRecord;
-    expect((source.detail as SettlementDetail).refundsMinor).toBe(41_200n);
-    expect((ledger.detail as SettlementDetail).refundsMinor).toBe(0n);
+    expect((source.detail as FullSettlementDetail).refundsMinor).toBe(41_200n);
+    expect((ledger.detail as FullSettlementDetail).refundsMinor).toBe(0n);
   });
 });
 

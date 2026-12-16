@@ -171,13 +171,13 @@ describe('parseSettlementCsv error reporting', () => {
     expect(result.errors.map((error) => error.lineNumber)).toEqual([2, 3, 4]);
   });
 
-  it('treats absent optional amounts as zero', () => {
+  it('leaves out optional amounts the file does not state', () => {
     const csv = 'order_ref,txn_date,net\nORD-1,2026-08-14,97.00\n';
     const result = parseSettlementCsv(csv, 'source');
     expect(result.errors).toEqual([]);
     const record = result.records[0];
     if (record?.detail.kind !== 'settlement') throw new Error('expected settlement detail');
-    expect(record.detail.chargebacksMinor).toBe(0n);
+    expect(record.detail).toEqual({ kind: 'settlement', netMinor: 9700n, feeLines: [] });
     expect(record.amountMinor).toBe(9700n);
   });
 
@@ -185,6 +185,38 @@ describe('parseSettlementCsv error reporting', () => {
     // Distinct from absent: reading "N/A" as zero would understate a discrepancy.
     const csv = 'order_ref,txn_date,net,refunds\nORD-1,2026-08-14,97.00,N/A\n';
     expect(parseSettlementCsv(csv, 'source').errors[0]?.column).toBe('refunds');
+  });
+});
+
+describe('figures a file does not state', () => {
+  const HEADER = 'order_ref,txn_date,gross,fees_total,refunds,net\n';
+  const findings = (source: string, ledger: string) =>
+    reconcile({
+      domain: 'settlement',
+      source: parseSettlementCsv(source, 'source').records,
+      ledger: parseSettlementCsv(ledger, 'ledger').records,
+      params: DEFAULT_RECON_PARAMS,
+    }).exceptions;
+
+  it('checks no fee arithmetic when the sale amount or the fees are missing', () => {
+    const books = 'order_ref,txn_date,net\nORD-1,2026-08-01,100.00\n';
+    expect(findings(books, books)).toEqual([]);
+    expect(findings(`${HEADER}ORD-1,2026-08-01,102.00,,,100.00\n`, books)).toEqual([]);
+  });
+
+  it('does not blame books that have no refund column for missing the refund', () => {
+    const processor = `${HEADER}ORD-1,2026-08-01,1250,37.50,412,800.50\n`;
+    const [silent] = findings(processor, 'order_ref,txn_date,net\nORD-1,2026-08-01,1212.50\n');
+    expect(silent?.statedReason).toContain('does not show refunds');
+    expect(silent?.statedReason).not.toContain('never recorded');
+    expect(silent?.evidence.find((line) => line.label === 'Refunds')).toEqual({
+      label: 'Refunds',
+      sourceMinor: 41_200n,
+      note: 'not stated by the ledger',
+    });
+
+    const [stated] = findings(processor, `${HEADER}ORD-1,2026-08-01,1250,37.50,0,1212.50\n`);
+    expect(stated?.statedReason).toContain('never recorded');
   });
 });
 

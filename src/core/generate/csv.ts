@@ -14,7 +14,7 @@
  */
 
 import { toDecimalString } from '../money';
-import type { BankDetail, NormalizedRecord, SettlementDetail } from '../types';
+import type { BankDetail, NormalizedRecord, FullSettlementDetail } from '../types';
 
 /**
  * Escapes one CSV field.
@@ -78,7 +78,7 @@ export function settlementToCsv(records: readonly NormalizedRecord[]): string {
   ];
 
   const rows = records.map((record) => {
-    const detail = record.detail as SettlementDetail;
+    const detail = record.detail as FullSettlementDetail;
     const commission = detail.feeLines.find((line) => line.label === 'Platform commission');
     const gateway = detail.feeLines.find((line) => line.label === 'Payment gateway');
     return [

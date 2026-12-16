@@ -16,7 +16,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { MATCH_STATUS_MEANING, readSearchTerm, type ReconDataSource } from '@/ai/agent-tools';
-import { formatMinor, toMinor } from '@/core/money';
+import { formatMinor, formatStated, toMinor } from '@/core/money';
 import type { MatchStatus, SettlementDetail } from '@/core/types';
 import { decodeFromJsonb, readMinorColumn } from './serialize';
 import { fetchAll, fetchByIds } from './supabase/query';
@@ -227,14 +227,14 @@ export function createSupabaseDataSource(
         return {
           reference: record.external_ref,
           date: record.txn_date,
-          gross: formatMinor(toMinor(detail.grossMinor)),
-          fees: formatMinor(toMinor(detail.feesMinor)),
+          gross: formatStated(detail.grossMinor),
+          fees: formatStated(detail.feesMinor),
           feeLines: detail.feeLines.map((line) => ({
             label: line.label,
             amount: formatMinor(toMinor(line.amountMinor)),
           })),
-          refunds: formatMinor(toMinor(detail.refundsMinor)),
-          chargebacks: formatMinor(toMinor(detail.chargebacksMinor)),
+          refunds: formatStated(detail.refundsMinor),
+          chargebacks: formatStated(detail.chargebacksMinor),
           net: formatMinor(readMinorColumn(record.amount_minor)),
         };
       };
