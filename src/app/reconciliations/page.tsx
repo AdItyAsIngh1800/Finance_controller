@@ -21,6 +21,7 @@ interface RunRow {
   readonly dataset_id: string;
   readonly source_count: number;
   readonly matched_count: number;
+  readonly suggested_count: number;
   readonly exception_count: number;
   readonly match_rate: number;
   readonly duration_ms: number;
@@ -38,7 +39,7 @@ export default async function ReconciliationsPage() {
   const { data } = await client
     .from('recon_runs')
     .select(
-      'id, dataset_id, source_count, matched_count, exception_count, match_rate, duration_ms, created_at, datasets(name, domain)',
+      'id, dataset_id, source_count, matched_count, suggested_count, exception_count, match_rate, duration_ms, created_at, datasets(name, domain)',
     )
     .order('created_at', { ascending: false })
     .limit(100);
@@ -50,8 +51,8 @@ export default async function ReconciliationsPage() {
       <PageShell width="wide">
         <h1 className="text-2xl font-semibold sm:text-3xl">Reconciliations</h1>
         <p className="prose-measure mt-2 text-sm leading-relaxed text-ink-muted">
-          Every run, newest first. Runs are append-only and snapshot the thresholds they used, so an
-          old result stays explicable after the defaults are retuned.
+          Every run, newest first. Each keeps the records and thresholds it used. Its totals
+          change only when you answer a suggested match.
         </p>
 
         {runs.length === 0 ? (
@@ -77,6 +78,7 @@ export default async function ReconciliationsPage() {
                       <th scope="col" className="px-4 py-2 text-left font-medium">Dataset</th>
                       <th scope="col" className="px-4 py-2 text-right font-medium">Records</th>
                       <th scope="col" className="px-4 py-2 text-right font-medium">Match rate</th>
+                      <th scope="col" className="px-4 py-2 text-right font-medium">Waiting</th>
                       <th scope="col" className="px-4 py-2 text-right font-medium">Exceptions</th>
                       <th scope="col" className="px-4 py-2 text-right font-medium">Took</th>
                     </tr>
@@ -106,6 +108,9 @@ export default async function ReconciliationsPage() {
                         </td>
                         <td className="whitespace-nowrap px-4 py-2 text-right font-mono">
                           {(run.match_rate * 100).toFixed(1)}%
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-2 text-right font-mono">
+                          {run.suggested_count}
                         </td>
                         <td className="whitespace-nowrap px-4 py-2 text-right font-mono">
                           {run.exception_count}

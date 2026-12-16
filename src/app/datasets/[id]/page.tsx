@@ -15,6 +15,7 @@ interface RunRow {
   readonly id: string;
   readonly created_at: string;
   readonly match_rate: number;
+  readonly suggested_count: number;
   readonly exception_count: number;
 }
 
@@ -46,11 +47,11 @@ export default async function DatasetPage({
   const record = dataset as { id: string; name: string; domain: string; currency: string };
 
   const [{ count: sourceCount }, { count: ledgerCount }, { data: runs }] = await Promise.all([
-    client.from('source_records').select('id', { count: 'exact', head: true }).eq('dataset_id', id),
-    client.from('ledger_entries').select('id', { count: 'exact', head: true }).eq('dataset_id', id),
+    client.from('source_records').select('id', { count: 'exact', head: true }).eq('dataset_id', id).is('superseded_at', null),
+    client.from('ledger_entries').select('id', { count: 'exact', head: true }).eq('dataset_id', id).is('superseded_at', null),
     client
       .from('recon_runs')
-      .select('id, created_at, match_rate, exception_count')
+      .select('id, created_at, match_rate, suggested_count, exception_count')
       .eq('dataset_id', id)
       .order('created_at', { ascending: false })
       .limit(5),
@@ -109,6 +110,7 @@ export default async function DatasetPage({
                       </span>
                       <span className="text-ink-muted">
                         {run.exception_count} exception{run.exception_count === 1 ? '' : 's'}
+                        {run.suggested_count > 0 && ` · ${run.suggested_count} waiting for you`}
                       </span>
                       <span
                         aria-hidden="true"

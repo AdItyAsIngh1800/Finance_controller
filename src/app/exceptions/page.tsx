@@ -49,17 +49,40 @@ export default async function ExceptionsPage() {
   if (user === null) redirect('/signin?next=%2Fexceptions');
 
   const client = await createClient();
-  // Every row is read, because the four figures above the table count all of
-  // them. Newest first; the severity sort below is stable, so that order
-  // survives within each severity.
-  const found = await fetchAll<Row>((from, to) =>
+  // Only the latest run of each dataset: the same gap is found again by every
+  // run, and listing it once per run would count one problem several times.
+  const runs = await fetchAll<{ readonly id: string; readonly dataset_id: string }>((from, to) =>
     client
-      .from('exceptions')
-      .select('id, type, severity, status, stated_reason, recon_run_id, recon_runs(dataset_id, created_at)')
+      .from('recon_runs')
+      .select('id, dataset_id')
       .order('created_at', { ascending: false })
       .order('id')
       .range(from, to),
   );
+  const latestRunOf = new Map<string, string>();
+  for (const run of runs) {
+    if (!latestRunOf.has(run.dataset_id)) latestRunOf.set(run.dataset_id, run.id);
+  }
+
+  // Every row is read, because the four figures above the table count all of
+  // them. Newest run first; the severity sort below is stable, so that order
+  // survives within each severity.
+  // ponytail: one read per dataset. Move this into SQL past a few hundred.
+  const found = (
+    await Promise.all(
+      [...latestRunOf.values()].map((runId) =>
+        fetchAll<Row>((from, to) =>
+          client
+            .from('exceptions')
+            .select('id, type, severity, status, stated_reason, recon_run_id, recon_runs(dataset_id, created_at)')
+            .eq('recon_run_id', runId)
+            .eq('active', true)
+            .order('id')
+            .range(from, to),
+        ),
+      ),
+    )
+  ).flat();
 
   // Sorted here rather than in SQL: severity is an enum whose *rank* is defined
   // in the taxonomy, and Postgres would order it alphabetically. Ordering by a
@@ -74,7 +97,7 @@ export default async function ExceptionsPage() {
       <PageShell width="wide">
         <h1 className="text-2xl font-semibold sm:text-3xl">Exceptions</h1>
         <p className="prose-measure mt-2 text-sm leading-relaxed text-ink-muted">
-          Everything the engine could not resolve, across every dataset. Open a finding to see both
+          Everything the engine could not resolve in the latest run of each dataset. Open a finding to see both
           sides of the comparison and to change its status.
         </p>
 
@@ -98,7 +121,7 @@ export default async function ExceptionsPage() {
                 detail: 'Closed by a reviewer',
                 tone: 'settled',
               },
-              { label: 'Total found', value: String(rows.length), detail: 'Across all runs' },
+              { label: 'Total found', value: String(rows.length), detail: 'Latest run of each dataset' },
             ]}
           />
         </div>
@@ -124,7 +147,7 @@ export default async function ExceptionsPage() {
               All findings
             </SectionHeading>
             <Card className="mt-3 overflow-hidden">
-              <TableScroller label="All exceptions across runs">
+              <TableScroller label="Exceptions from the latest run of each dataset">
                 <table className="w-full min-w-[44rem] text-sm">
                   <thead>
                     <tr className="border-b border-rule bg-paper-sunk/60 text-[11px] uppercase tracking-wider text-ink-muted">

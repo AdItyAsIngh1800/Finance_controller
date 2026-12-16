@@ -25,6 +25,7 @@
  */
 
 import type { ExceptionView } from './exception-list';
+import type { RecordView, SuggestionView } from './suggestion-list';
 
 /** One label-and-value pair in the report's figure block. */
 function Figure({ label, value }: { readonly label: string; readonly value: string }) {
@@ -36,6 +37,11 @@ function Figure({ label, value }: { readonly label: string; readonly value: stri
   );
 }
 
+/** One side of a suggestion on one line: reference, date and amount of each record. */
+function describe(records: readonly RecordView[]): string {
+  return records.map((row) => `${row.reference} ${row.date} ${row.amount}`).join('; ');
+}
+
 export function RunReport({
   datasetName,
   domain,
@@ -45,6 +51,7 @@ export function RunReport({
   matchedCount,
   matchRate,
   reconciledValue,
+  suggestions,
   exceptions,
   tiers,
   thresholds,
@@ -57,6 +64,8 @@ export function RunReport({
   readonly matchedCount: number;
   readonly matchRate: number;
   readonly reconciledValue: string;
+  /** Suggested matches nobody has answered. Printed as not confirmed. */
+  readonly suggestions: readonly SuggestionView[];
   readonly exceptions: readonly ExceptionView[];
   readonly tiers: readonly { readonly label: string; readonly count: number }[];
   readonly thresholds: readonly { readonly label: string; readonly value: string }[];
@@ -83,6 +92,8 @@ export function RunReport({
         records paired against {ledgerCount.toLocaleString('en-IN')} ledger entries.
         {exceptions.length - open > 0 &&
           ` ${exceptions.length - open} of ${exceptions.length} findings marked resolved.`}
+        {suggestions.length > 0 &&
+          ` ${suggestions.length} suggested ${suggestions.length === 1 ? 'match is' : 'matches are'} not confirmed and not counted.`}
       </p>
 
       <section className="mt-6">
@@ -115,13 +126,43 @@ export function RunReport({
         </dl>
       </section>
 
+      {suggestions.length > 0 && (
+        <section className="mt-6">
+          <h2 className="text-sm font-semibold">Not confirmed ({suggestions.length})</h2>
+          <p className="mt-1 text-xs text-ink-muted">
+            Records that look like the same money but whose references do not prove it. Nobody has
+            accepted or rejected these, so they are not in the figures above.
+          </p>
+          <table className="mt-2 w-full text-xs">
+            <thead>
+              <tr className="border-b border-rule text-left text-ink-muted">
+                <th className="py-1 pr-4 font-medium">Payment</th>
+                <th className="py-1 pr-4 font-medium">Ledger</th>
+                <th className="py-1 text-right font-medium">Difference</th>
+              </tr>
+            </thead>
+            <tbody>
+              {suggestions.map((row) => (
+                <tr key={row.id} className="break-inside-avoid border-b border-rule/60 align-top">
+                  <td className="py-1 pr-4 font-mono">{describe(row.source)}</td>
+                  <td className="py-1 pr-4 font-mono">{describe(row.ledger)}</td>
+                  <td className="py-1 text-right font-mono">{row.difference ?? 'None'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+
       <section className="mt-6">
         <h2 className="text-sm font-semibold">
           Findings ({exceptions.length})
         </h2>
         {exceptions.length === 0 ? (
           <p className="mt-2 text-sm">
-            Every source record found its counterpart, with no discrepancies to review.
+            {suggestions.length === 0
+              ? 'Every source record found its counterpart, with no discrepancies to review.'
+              : 'No exceptions, but the matches above are still to be confirmed.'}
           </p>
         ) : (
           <ol className="mt-2">
@@ -170,7 +211,7 @@ export function RunReport({
 
       <footer className="mt-8 border-t border-rule pt-3 text-xs leading-relaxed text-ink-muted">
         Produced by AI Finance Controller. Matching is deterministic and involves no model — the
-        same inputs and thresholds reproduce this result exactly. This is advisory analysis, not a
+        same inputs, thresholds and answers reproduce this result exactly. This is advisory analysis, not a
         system of record: it makes no audit-trail or immutability guarantee, and nothing here has
         been written back to any accounting system.
       </footer>

@@ -100,6 +100,7 @@ interface LatestRun {
   readonly id: string;
   readonly dataset_id: string;
   readonly match_rate: number;
+  readonly suggested_count: number;
   readonly exception_count: number;
   readonly created_at: string;
 }
@@ -129,6 +130,7 @@ function LatestResult({ run, datasetId }: { readonly run?: LatestRun; readonly d
       </span>
       <span className="text-xs text-ink-muted">
         {run.exception_count} {run.exception_count === 1 ? 'exception' : 'exceptions'}
+        {run.suggested_count > 0 && ` · ${run.suggested_count} waiting`}
       </span>
     </Link>
   );
@@ -147,7 +149,7 @@ export default async function DatasetsPage() {
     fetchAll<LatestRun>((from, to) =>
       supabase
         .from('recon_runs')
-        .select('id, dataset_id, match_rate, exception_count, created_at')
+        .select('id, dataset_id, match_rate, suggested_count, exception_count, created_at')
         .order('created_at', { ascending: false })
         .order('id')
         .range(from, to),

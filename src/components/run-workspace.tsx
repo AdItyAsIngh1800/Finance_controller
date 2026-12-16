@@ -20,10 +20,12 @@
 import { useState, type ReactNode } from 'react';
 import { AskPanel } from './ask-panel';
 import { ExceptionList, type ExceptionView } from './exception-list';
+import { SuggestionList, type SuggestionView } from './suggestion-list';
 import { SummaryPanels, type PanelFilter, type SummaryPanel } from './summary-panels';
 
 /**
  * @param props.runId - The run being viewed, for the Q&A panel's lookups.
+ * @param props.suggestions - Matches a person has a say in, answered or not.
  * @param props.exceptions - The run's findings, in engine order.
  * @param props.initialExpanded - Exception id to open on arrival.
  * @param props.panels - The headline figures, already formatted on the server.
@@ -35,12 +37,14 @@ import { SummaryPanels, type PanelFilter, type SummaryPanel } from './summary-pa
  */
 export function RunWorkspace({
   runId,
+  suggestions,
   exceptions,
   initialExpanded,
   panels,
   children,
 }: {
   readonly runId: string;
+  readonly suggestions: readonly SuggestionView[];
   readonly exceptions: readonly ExceptionView[];
   readonly initialExpanded?: string | null;
   readonly panels: readonly SummaryPanel[];
@@ -72,7 +76,9 @@ export function RunWorkspace({
         <SummaryPanels panels={panels} active={panelFilter} onFilter={setPanelFilter} />
       </div>
       {children}
+      <SuggestionList suggestions={suggestions} />
       <ExceptionList
+        waiting={suggestions.filter((row) => row.status === 'suggested').length}
         exceptions={exceptions}
         initialExpanded={initialExpanded ?? null}
         onAskAbout={askAbout}

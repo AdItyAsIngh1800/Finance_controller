@@ -17,9 +17,10 @@ import { PrintButton } from '@/components/print-button';
 import { RunCharts, type ConfidenceDatum } from '@/components/run-charts';
 import { RunReport } from '@/components/run-report';
 import { RunWorkspace } from '@/components/run-workspace';
+import type { RecordView, SuggestionView } from '@/components/suggestion-list';
 import { ReconciliationBar } from '@/components/reconciliation-bar';
 import { formatMinor, sumMinor, toMinor } from '@/core/money';
-import { EXCEPTION_SEVERITY, MATCH_TIERS, SEVERITY_RANK, type ExceptionType, type MatchTier, type Severity } from '@/core/taxonomy';
+import { EXCEPTION_SEVERITY, MATCH_TIERS, SEVERITY_RANK, type ExceptionType, type MatchStatus, type MatchTier, type Severity } from '@/core/taxonomy';
 import { Card, PageShell, SectionHeading } from '@/components/ui';
 import { decodeFromJsonb, readMinorColumn } from '@/lib/serialize';
 import { fetchAll, fetchByIds } from '@/lib/supabase/query';
@@ -33,6 +34,26 @@ const TIER_LABELS: Readonly<Record<MatchTier, string>> = {
   PARTIAL_SET: 'Combined payments',
   MANUAL: 'Paired by hand',
 };
+
+/**
+ * Records of a contested group offered for pairing at once, per side.
+ *
+ * ponytail: payments times entries options are drawn, so both are capped.
+ * Replace the dropdowns with a search box if groups this large turn up.
+ */
+const MAX_GROUP_PAYMENTS = 50;
+const MAX_GROUP_ENTRIES = 200;
+
+/** A match row as stored. */
+interface MatchRow {
+  readonly id: string;
+  readonly tier: MatchTier;
+  readonly status: MatchStatus;
+  readonly source_record_ids: readonly string[];
+  readonly ledger_entry_ids: readonly string[];
+  readonly amount_delta_minor: number | string;
+  readonly rationale: string;
+}
 
 /** An exception row as stored. */
 interface ExceptionRow {
@@ -85,7 +106,7 @@ export default async function RunPage({
 
   const { data: run } = await client
     .from('recon_runs')
-    .select('id, dataset_id, params, source_count, ledger_count, matched_count, exception_count, match_rate, duration_ms, created_at')
+    .select('id, dataset_id, params, source_count, ledger_count, matched_count, suggested_count, exception_count, match_rate, duration_ms, created_at')
     .eq('id', runId)
     .maybeSingle();
 
@@ -94,6 +115,7 @@ export default async function RunPage({
     source_count: number;
     ledger_count: number;
     matched_count: number;
+    suggested_count: number;
     exception_count: number;
     match_rate: number;
     duration_ms: number;
@@ -105,10 +127,10 @@ export default async function RunPage({
     client.from('datasets').select('name, domain').eq('id', id).maybeSingle(),
     // `source_record_ids` comes back too: the reconciled *value* is the sum of
     // the amounts behind the matches, and there is no stored total to read.
-    fetchAll<{ tier: string; source_record_ids: string[] }>((from, to) =>
+    fetchAll<MatchRow>((from, to) =>
       client
         .from('matches')
-        .select('tier, source_record_ids')
+        .select('id, tier, status, source_record_ids, ledger_entry_ids, amount_delta_minor, rationale')
         .eq('recon_run_id', runId)
         .order('id')
         .range(from, to),
@@ -118,6 +140,8 @@ export default async function RunPage({
         .from('exceptions')
         .select('id, type, severity, status, source_record_ids, ledger_entry_ids, stated_reason, evidence, suggested_action')
         .eq('recon_run_id', runId)
+        // Findings held back until a suggestion is rejected are not findings yet.
+        .eq('active', true)
         .order('id')
         .range(from, to),
     ),
@@ -150,16 +174,23 @@ export default async function RunPage({
     readonly extractions: { readonly min_confidence: number | null } | null;
   }
 
+  /** Matches that count: the references agree, or a person said so. */
+  const reconciled = matches.filter((match) => match.status === 'auto' || match.status === 'accepted');
+  /** Matches a person has a say in. A hand-made pair taken apart is simply gone. */
+  const reviewable = matches.filter(
+    (match) => match.status !== 'auto' && !(match.tier === 'MANUAL' && match.status === 'rejected'),
+  );
+
   const recordById = new Map<string, ResolvedRecord>();
   // `extractions(min_confidence)` is an embedded read across the FK, so the
   // confidence column costs no extra round trip. It is null for CSV-loaded
   // records, which is the honest value: nothing was inferred.
   const columns = 'id, external_ref, txn_date, amount_minor, extractions(min_confidence)';
   const [sources, ledgers] = await Promise.all([
-    fetchByIds<ReferencedRow>(rows.flatMap((row) => row.source_record_ids), (batch) =>
+    fetchByIds<ReferencedRow>([...rows, ...reviewable].flatMap((row) => row.source_record_ids), (batch) =>
       client.from('source_records').select(columns).in('id', batch),
     ),
-    fetchByIds<ReferencedRow>(rows.flatMap((row) => row.ledger_entry_ids), (batch) =>
+    fetchByIds<ReferencedRow>([...rows, ...reviewable].flatMap((row) => row.ledger_entry_ids), (batch) =>
       client.from('ledger_entries').select(columns).in('id', batch),
     ),
   ]);
@@ -174,7 +205,7 @@ export default async function RunPage({
 
   const tierCounts = MATCH_TIERS.map((tier) => ({
     tier,
-    count: matches.filter((match) => match.tier === tier).length,
+    count: reconciled.filter((match) => match.tier === tier).length,
   }));
 
   const typeCounts = [...rows.reduce((counts, row) => {
@@ -223,6 +254,60 @@ export default async function RunPage({
     return amountB > amountA ? 1 : -1;
   });
 
+  /** Resolves ids to what a person needs to recognise each record by. */
+  const viewOf = (ids: readonly string[]): RecordView[] =>
+    ids.map((recordId) => {
+      const record = recordById.get(recordId);
+      return {
+        id: recordId,
+        reference: record?.ref ?? '—',
+        date: record?.date ?? '—',
+        amount: record === undefined ? '—' : formatMinor(toMinor(record.amountMinor)),
+      };
+    });
+
+  const suggestions: SuggestionView[] = reviewable
+    .map((match) => ({ match, amount: recordById.get(match.source_record_ids[0] ?? '')?.amountMinor ?? 0n }))
+    // Largest first, so the answers that move the most money come first. Ties
+    // fall back to the id order they were read in, which does not change when
+    // one is answered.
+    .sort((a, b) => (a.amount === b.amount ? 0 : b.amount > a.amount ? 1 : -1))
+    .map(({ match }) => {
+      const delta = readMinorColumn(match.amount_delta_minor);
+      return {
+        id: match.id,
+        // `auto` is filtered out above; the type cannot see that.
+        status: match.status as SuggestionView['status'],
+        byHand: match.tier === 'MANUAL',
+        source: viewOf(match.source_record_ids),
+        ledger: viewOf(match.ledger_entry_ids),
+        difference: delta === 0n ? null : formatMinor(delta, { accounting: true }),
+        reason: match.rationale,
+      };
+    });
+
+  const pairedIds = new Set(
+    matches
+      .filter((match) => match.status !== 'rejected')
+      .flatMap((match) => [...match.source_record_ids, ...match.ledger_entry_ids]),
+  );
+  /** The records of a contested group that are still free, oldest first. */
+  const groupOf = (row: ExceptionRow) => {
+    const free = (ids: readonly string[]): RecordView[] =>
+      viewOf(ids.filter((recordId) => !pairedIds.has(recordId))).sort(
+        (a, b) => a.date.localeCompare(b.date) || a.reference.localeCompare(b.reference),
+      );
+    const payments = free(row.source_record_ids);
+    const entries = free(row.ledger_entry_ids);
+    return {
+      payments: payments.slice(0, MAX_GROUP_PAYMENTS),
+      entries: entries.slice(0, MAX_GROUP_ENTRIES),
+      omitted:
+        Math.max(0, payments.length - MAX_GROUP_PAYMENTS) +
+        Math.max(0, entries.length - MAX_GROUP_ENTRIES),
+    };
+  };
+
   const exceptions: ExceptionView[] = sortedRows.map((row) => {
     const evidence = (decodeFromJsonb(row.evidence) ?? []) as EvidenceLine[];
     const record = recordFor(row);
@@ -256,11 +341,13 @@ export default async function RunPage({
           : { ledger: formatMinor(toMinor(line.ledgerMinor), { accounting: true }) }),
         ...(line.note === undefined ? {} : { note: line.note }),
       })),
+      ...(row.type === 'DUPLICATE_SUSPECTED' ? { group: groupOf(row) } : {}),
     };
   });
 
   /*
-   * Value reconciled: the sum of the amounts behind every match.
+   * Value reconciled: the sum of the amounts behind every match that counts.
+   * Suggestions nobody has accepted are left out.
    *
    * Summed over the *source* records named by the matches, deduplicated (by
    * `fetchByIds`), because a PARTIAL_SET match names several of them and adding the match's
@@ -283,11 +370,14 @@ export default async function RunPage({
    * money, not to render anything.
    */
   const matchedAmounts = await fetchByIds<{ amount_minor: number | string }>(
-    matches.flatMap((match) => match.source_record_ids),
+    reconciled.flatMap((match) => match.source_record_ids),
     (batch) => client.from('source_records').select('amount_minor').in('id', batch),
   );
 
   const reconciledMinor = sumMinor(matchedAmounts.map((row) => readMinorColumn(row.amount_minor)));
+
+  /** Suggested matches nobody has answered. */
+  const waitingCount = suggestions.filter((row) => row.status === 'suggested').length;
 
   /** Exceptions still awaiting a reviewer — the actionable count. */
   const openCount = rows.filter((row) => row.status !== 'resolved').length;
@@ -390,6 +480,7 @@ export default async function RunPage({
         <div className="print:hidden">
         <RunWorkspace
           runId={runId}
+          suggestions={suggestions}
           exceptions={exceptions}
           initialExpanded={initialExpanded}
           panels={[
@@ -398,7 +489,9 @@ export default async function RunPage({
             {
               label: 'Match rate',
               value: `${(summary.match_rate * 100).toFixed(1)}%`,
-              detail: `${summary.matched_count.toLocaleString('en-IN')} of ${summary.source_count.toLocaleString('en-IN')} source records`,
+              detail:
+                `${summary.matched_count.toLocaleString('en-IN')} of ${summary.source_count.toLocaleString('en-IN')} payments, ` +
+                `against ${summary.ledger_count.toLocaleString('en-IN')} ledger entries`,
               tone: 'settled',
             },
             {
@@ -419,9 +512,12 @@ export default async function RunPage({
               detail: 'Sum of the matched source records',
             },
             {
-              label: 'Transactions processed',
-              value: summary.source_count.toLocaleString('en-IN'),
-              detail: `${summary.ledger_count.toLocaleString('en-IN')} ledger entries compared`,
+              label: 'Waiting for you',
+              value: waitingCount.toLocaleString('en-IN'),
+              detail:
+                waitingCount === 0
+                  ? 'No suggested matches left to answer'
+                  : `Suggested matches, covering ${summary.suggested_count.toLocaleString('en-IN')} ${summary.suggested_count === 1 ? 'payment' : 'payments'}`,
             },
           ]}
         >
@@ -429,7 +525,11 @@ export default async function RunPage({
           <div>
             <p className="eyebrow">Reconciled</p>
             <div className="mt-3">
-              <ReconciliationBar matched={summary.matched_count} total={summary.source_count} />
+              <ReconciliationBar
+                matched={summary.matched_count}
+                waiting={summary.suggested_count}
+                total={summary.source_count}
+              />
             </div>
             <p className="mt-3 text-xs text-ink-muted">
               Reconciled in {summary.duration_ms} ms, with no model involved.
@@ -507,6 +607,7 @@ export default async function RunPage({
           matchedCount={summary.matched_count}
           matchRate={summary.match_rate}
           reconciledValue={formatMinor(reconciledMinor)}
+          suggestions={suggestions.filter((row) => row.status === 'suggested')}
           exceptions={exceptions}
           tiers={tierCounts.map(({ tier, count }) => ({ label: TIER_LABELS[tier], count }))}
           thresholds={thresholdRows}

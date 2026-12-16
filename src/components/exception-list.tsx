@@ -22,6 +22,7 @@
  */
 
 import { useMemo, useState, useTransition } from 'react';
+import { PairGroup, type GroupView } from './pair-group';
 import { SeverityBadge } from './severity';
 import { Button, Card, EmptyState, InlineSelect, Notice, SectionHeading, TableScroller } from './ui';
 import { setExceptionStatus } from '@/app/actions/exception-status';
@@ -61,6 +62,8 @@ export interface ExceptionView {
   readonly statedReason: string;
   readonly suggestedAction?: string;
   readonly evidence: readonly EvidenceView[];
+  /** Present on a contested group with records still to pair. */
+  readonly group?: GroupView;
 }
 
 /** Filter value meaning "no filter applied". */
@@ -143,17 +146,21 @@ function exceptionsToCsv(rows: readonly ExceptionView[]): string {
  *   list, and having one silently reset the other is how a reviewer ends up
  *   looking at rows they did not ask for. `'open'` is deliberately not one of
  *   the select's values — it means "not resolved", which spans two of them.
+ * @param props.waiting - Suggestions still unanswered. With any left, an empty
+ *   queue is not a clean result and must not be announced as one.
  */
 export function ExceptionList({
   exceptions,
   initialExpanded = null,
   onAskAbout,
   panelFilter = null,
+  waiting = 0,
 }: {
   readonly exceptions: readonly ExceptionView[];
   readonly initialExpanded?: string | null;
   readonly onAskAbout?: (question: string) => void;
   readonly panelFilter?: 'open' | null;
+  readonly waiting?: number;
 }) {
   const [type, setType] = useState<string>(ALL);
   const [severity, setSeverity] = useState<string>(ALL);
@@ -257,9 +264,15 @@ export function ExceptionList({
     // A genuine success state, not an empty table.
     return (
       <section className="mt-10">
-        <EmptyState title="Everything reconciled.">
-          Every source record found its counterpart, with no discrepancies to review.
-        </EmptyState>
+        {waiting === 0 ? (
+          <EmptyState title="Everything reconciled.">
+            Every source record found its counterpart, with no discrepancies to review.
+          </EmptyState>
+        ) : (
+          <EmptyState title="No exceptions.">
+            Nothing is unexplained, but the suggested matches above still need your answer.
+          </EmptyState>
+        )}
       </section>
     );
   }
@@ -491,6 +504,10 @@ function ExceptionRow({
               <p className="prose-measure mt-4 text-sm text-ink-muted">
                 {exception.suggestedAction}
               </p>
+            )}
+
+            {exception.group !== undefined && (
+              <PairGroup exceptionId={exception.id} group={exception.group} />
             )}
             </div>
           </td>
