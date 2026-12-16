@@ -140,6 +140,14 @@ export function ExtractionReview({ item }: { readonly item: ReviewItem }) {
         <div className="min-w-0">
           <h3 className="eyebrow">Extracted fields</h3>
 
+          {/* Why it was held back, when that is not visible in the fields: every
+              one of them can read as confident and the total still be wrong. */}
+          {item.error !== null && (
+            <Notice tone="warning" className="mt-3">
+              {item.error}
+            </Notice>
+          )}
+
           <div className="mt-2 divide-y divide-rule">
             {item.fields.map((field) => {
               const flagged = field.confidence < item.threshold;

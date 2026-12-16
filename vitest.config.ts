@@ -11,9 +11,10 @@ import { fileURLToPath } from 'node:url';
 export default defineConfig({
   test: {
     // `src/lib` joined `src/core` on 3 September 2026 for the rate limiter.
-    // This is not a loosening of "no component or E2E tests": both globs still
-    // collect only pure-function unit tests, with no DOM and no network.
-    include: ['src/core/**/*.test.ts', 'src/lib/**/*.test.ts'],
+    // `src/ai` joined on 17 December for the checks applied to a model's reading.
+    // This is not a loosening of "no component or E2E tests": every glob still
+    // collects only pure-function unit tests, with no DOM, network or model.
+    include: ['src/core/**/*.test.ts', 'src/lib/**/*.test.ts', 'src/ai/**/*.test.ts'],
     environment: 'node',
   },
   resolve: {

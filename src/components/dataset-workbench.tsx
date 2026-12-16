@@ -108,9 +108,11 @@ export function DatasetWorkbench({
         message:
           payload.status === 'failed'
             ? 'Could not be read. Your ledger was not modified.'
-            : flagged.length > 0
-              ? `Read, but ${flagged.length} field${flagged.length === 1 ? '' : 's'} need review before it enters the ledger.`
-              : 'Read cleanly and added to the ledger.',
+            : payload.status === 'confirmed'
+              ? 'Read cleanly and added to the ledger.'
+              : flagged.length > 0
+                ? `Read, but ${flagged.length} field${flagged.length === 1 ? ' needs' : 's need'} review before it enters the ledger.`
+                : (payload.error ?? 'Read, but it needs review before it enters the ledger.'),
       });
       if (payload.status !== 'confirmed') setNeedsReview(true);
       router.refresh();

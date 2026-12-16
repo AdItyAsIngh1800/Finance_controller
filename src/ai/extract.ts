@@ -6,7 +6,7 @@
  * genuinely easy for a multimodal model; deciding whether the result is
  * trustworthy is not delegated to the model at all.
  *
- * Two constraints do that work:
+ * Three constraints do that work:
  *
  * 1. **Amounts are extracted as strings, never numbers.** A JSON number is an
  *    IEEE-754 double, so letting the model return `1250.5` would reintroduce
@@ -16,6 +16,9 @@
  * 2. **Every field carries a confidence, and the threshold is enforced here.**
  *    A record with any field below the threshold is marked `needs_review` and
  *    does not reach the ledger until a human confirms it.
+ * 3. **The figures must add up.** Confidence is the model's opinion of itself;
+ *    `gross − fees − refunds − chargebacks = net` is not. A misread digit almost
+ *    always breaks the sum, however sure the model was of it.
  *
  * @see docs/ARCHITECTURE.md §1 — AI trust boundaries
  * @see docs/REQUIREMENTS.md FR-4
@@ -23,6 +26,7 @@
  */
 
 import { Type, type Schema } from '@google/genai';
+import { formatMinor, parseMinor, toMinor } from '../core/money';
 import { createGeminiClient, geminiModelId } from './gemini';
 
 /**
@@ -69,7 +73,7 @@ export interface ExtractionOutcome {
   readonly modelId: string;
   /** Fields that fell below the threshold. */
   readonly lowConfidenceFields: readonly ExtractedFieldName[];
-  /** Populated when `status` is `failed`. */
+  /** Why the document failed, or why its figures need a person to check them. */
   readonly error?: string;
 }
 
@@ -200,7 +204,7 @@ function failure(modelId: string, error: string): ExtractionOutcome {
  * than a guarantee — the payload is still checked field by field before any of
  * it is trusted.
  */
-function interpret(modelId: string, text: string): ExtractionOutcome {
+export function interpret(modelId: string, text: string): ExtractionOutcome {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -234,11 +238,46 @@ function interpret(modelId: string, text: string): ExtractionOutcome {
     if (confidence < CONFIDENCE_THRESHOLD) lowConfidenceFields.push(name);
   }
 
+  const imbalance = describeImbalance(fields);
+
   return {
-    status: lowConfidenceFields.length > 0 ? 'needs_review' : 'confirmed',
+    status:
+      lowConfidenceFields.length > 0 || imbalance !== null ? 'needs_review' : 'confirmed',
     fields,
     minConfidence,
     modelId,
     lowConfidenceFields,
+    ...(imbalance === null ? {} : { error: imbalance }),
   };
+}
+
+/**
+ * Checks the statement's own arithmetic.
+ *
+ * Sends the document to a person rather than rejecting it, because there are
+ * two explanations and only a person can tell them apart: the model misread a
+ * figure, or the processor's statement really is wrong. The second is a finding
+ * (`FEE_VARIANCE`) and has to be allowed into the ledger once confirmed.
+ *
+ * @returns What does not add up, or `null` when it does. Also `null` when an
+ *   amount cannot be parsed; promotion rejects those with its own message.
+ */
+function describeImbalance(
+  fields: Readonly<Partial<Record<ExtractedFieldName, ExtractedField>>>,
+): string | null {
+  try {
+    const amount = (name: ExtractedFieldName) => parseMinor(fields[name]?.value ?? '');
+    const net = amount('net');
+    const implied = toMinor(
+      amount('gross') - amount('fees') - amount('refunds') - amount('chargebacks'),
+    );
+    if (implied === net) return null;
+    return (
+      `The figures do not add up: gross minus fees, refunds and chargebacks is ` +
+      `${formatMinor(implied)}, but the net reads ${formatMinor(net)}. ` +
+      `Check each figure against the document.`
+    );
+  } catch {
+    return null;
+  }
 }
