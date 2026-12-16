@@ -23,6 +23,7 @@ import {
   SectionHeading,
   SelectField,
 } from '@/components/ui';
+import { fetchAll } from '@/lib/supabase/query';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 import { isDomain } from '@/core/taxonomy';
 
@@ -143,17 +144,21 @@ function LatestResult({ run, datasetId }: { readonly run?: LatestRun; readonly d
 export default async function DatasetsPage() {
   const user = await getCurrentUser();
   const supabase = await createClient();
-  const [{ data, error }, { data: runData }] = await Promise.all([
+  const [{ data, error }, runs] = await Promise.all([
     supabase
       .from('datasets')
       .select('id, name, domain, currency, created_at')
       .order('created_at', { ascending: false }),
     // Newest first, then reduced to one per dataset below. Fetching every run
     // and picking in memory is one round trip; a per-dataset query would be N.
-    supabase
-      .from('recon_runs')
-      .select('id, dataset_id, match_rate, exception_count, created_at')
-      .order('created_at', { ascending: false }),
+    fetchAll<LatestRun>((from, to) =>
+      supabase
+        .from('recon_runs')
+        .select('id, dataset_id, match_rate, exception_count, created_at')
+        .order('created_at', { ascending: false })
+        .order('id')
+        .range(from, to),
+    ),
   ]);
 
   const datasets = (data ?? []) as DatasetRow[];
@@ -166,7 +171,7 @@ export default async function DatasetsPage() {
    * the figure and a direct link on the row, the common case is one.
    */
   const latestRun = new Map<string, LatestRun>();
-  for (const row of (runData ?? []) as LatestRun[]) {
+  for (const row of runs) {
     if (!latestRun.has(row.dataset_id)) latestRun.set(row.dataset_id, row);
   }
 

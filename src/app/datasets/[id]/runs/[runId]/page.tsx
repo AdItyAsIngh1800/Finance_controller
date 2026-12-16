@@ -21,7 +21,8 @@ import { ReconciliationBar } from '@/components/reconciliation-bar';
 import { formatMinor, sumMinor, toMinor } from '@/core/money';
 import { EXCEPTION_SEVERITY, MATCH_TIERS, SEVERITY_RANK, type ExceptionType, type MatchTier, type Severity } from '@/core/taxonomy';
 import { Card, PageShell, SectionHeading } from '@/components/ui';
-import { decodeFromJsonb } from '@/lib/serialize';
+import { decodeFromJsonb, readMinorColumn } from '@/lib/serialize';
+import { fetchAll, fetchByIds } from '@/lib/supabase/query';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 
 /** Human-readable name for each tier. */
@@ -99,16 +100,26 @@ export default async function RunPage({
     params: Record<string, unknown>;
   };
 
-  const [{ data: dataset }, { data: matches }, { data: exceptionRows }, { data: runHistory }] =
-    await Promise.all([
+  const [{ data: dataset }, matches, rows, { data: runHistory }] = await Promise.all([
     client.from('datasets').select('name, domain').eq('id', id).maybeSingle(),
     // `source_record_ids` comes back too: the reconciled *value* is the sum of
     // the amounts behind the matches, and there is no stored total to read.
-    client.from('matches').select('tier, source_record_ids').eq('recon_run_id', runId),
-    client
-      .from('exceptions')
-      .select('id, type, severity, status, source_record_ids, ledger_entry_ids, stated_reason, evidence, suggested_action')
-      .eq('recon_run_id', runId),
+    fetchAll<{ tier: string; source_record_ids: string[] }>((from, to) =>
+      client
+        .from('matches')
+        .select('tier, source_record_ids')
+        .eq('recon_run_id', runId)
+        .order('id')
+        .range(from, to),
+    ),
+    fetchAll<ExceptionRow>((from, to) =>
+      client
+        .from('exceptions')
+        .select('id, type, severity, status, source_record_ids, ledger_entry_ids, stated_reason, evidence, suggested_action')
+        .eq('recon_run_id', runId)
+        .order('id')
+        .range(from, to),
+    ),
     // Every run of this dataset, oldest first — the trend chart's x-axis is
     // these runs in order, not a calendar.
     client
@@ -120,10 +131,6 @@ export default async function RunPage({
 
   // Resolve record identifiers back to their references, so the queue shows
   // "ORD-4471" rather than a uuid a human cannot act on.
-  const rows = (exceptionRows ?? []) as ExceptionRow[];
-  const referencedIds = [
-    ...new Set(rows.flatMap((row) => [...row.source_record_ids, ...row.ledger_entry_ids])),
-  ];
 
   /** One resolved record, as the queue's Date and Amount columns need it. */
   interface ResolvedRecord {
@@ -133,36 +140,40 @@ export default async function RunPage({
     readonly minConfidence: number | null;
   }
 
+  /** A referenced record as read back, with its extraction joined. */
+  interface ReferencedRow {
+    readonly id: string;
+    readonly external_ref: string;
+    readonly txn_date: string;
+    readonly amount_minor: number | string;
+    readonly extractions: { readonly min_confidence: number | null } | null;
+  }
+
   const recordById = new Map<string, ResolvedRecord>();
-  if (referencedIds.length > 0) {
-    // `extractions(min_confidence)` is an embedded read across the FK, so the
-    // confidence column costs no extra round trip. It is null for CSV-loaded
-    // records, which is the honest value: nothing was inferred.
-    const columns = 'id, external_ref, txn_date, amount_minor, extractions(min_confidence)';
-    const [{ data: sources }, { data: ledgers }] = await Promise.all([
-      client.from('source_records').select(columns).in('id', referencedIds),
-      client.from('ledger_entries').select(columns).in('id', referencedIds),
-    ]);
-    for (const row of [...(sources ?? []), ...(ledgers ?? [])]) {
-      const typed = row as unknown as {
-        id: string;
-        external_ref: string;
-        txn_date: string;
-        amount_minor: number | string;
-        extractions: { min_confidence: number | null } | null;
-      };
-      recordById.set(typed.id, {
-        ref: typed.external_ref,
-        date: typed.txn_date,
-        amountMinor: BigInt(typed.amount_minor),
-        minConfidence: typed.extractions?.min_confidence ?? null,
-      });
-    }
+  // `extractions(min_confidence)` is an embedded read across the FK, so the
+  // confidence column costs no extra round trip. It is null for CSV-loaded
+  // records, which is the honest value: nothing was inferred.
+  const columns = 'id, external_ref, txn_date, amount_minor, extractions(min_confidence)';
+  const [sources, ledgers] = await Promise.all([
+    fetchByIds<ReferencedRow>(rows.flatMap((row) => row.source_record_ids), (batch) =>
+      client.from('source_records').select(columns).in('id', batch),
+    ),
+    fetchByIds<ReferencedRow>(rows.flatMap((row) => row.ledger_entry_ids), (batch) =>
+      client.from('ledger_entries').select(columns).in('id', batch),
+    ),
+  ]);
+  for (const row of [...sources, ...ledgers]) {
+    recordById.set(row.id, {
+      ref: row.external_ref,
+      date: row.txn_date,
+      amountMinor: BigInt(row.amount_minor),
+      minConfidence: row.extractions?.min_confidence ?? null,
+    });
   }
 
   const tierCounts = MATCH_TIERS.map((tier) => ({
     tier,
-    count: (matches ?? []).filter((match) => (match as { tier: string }).tier === tier).length,
+    count: matches.filter((match) => match.tier === tier).length,
   }));
 
   const typeCounts = [...rows.reduce((counts, row) => {
@@ -250,21 +261,13 @@ export default async function RunPage({
   /*
    * Value reconciled: the sum of the amounts behind every match.
    *
-   * Summed over the *source* records named by the matches, deduplicated,
-   * because a PARTIAL_SET match names several of them and adding the match's
+   * Summed over the *source* records named by the matches, deduplicated (by
+   * `fetchByIds`), because a PARTIAL_SET match names several of them and adding the match's
    * records twice would overstate the figure. `sumMinor` keeps this in bigint
    * from end to end — this is the one place on the page that adds money, and
    * doing it in `number` is exactly the float drift the money type exists to
    * prevent.
    */
-  const matchedSourceIds = [
-    ...new Set(
-      (matches ?? []).flatMap(
-        (match) => (match as { source_record_ids: string[] }).source_record_ids,
-      ),
-    ),
-  ];
-
   /*
    * Fetched separately rather than read out of `recordById`.
    *
@@ -278,16 +281,12 @@ export default async function RunPage({
    * Only two columns, and no `extractions` join: this query exists to add up
    * money, not to render anything.
    */
-  const { data: matchedAmounts } =
-    matchedSourceIds.length === 0
-      ? { data: [] }
-      : await client.from('source_records').select('amount_minor').in('id', matchedSourceIds);
-
-  const reconciledMinor = sumMinor(
-    (matchedAmounts ?? []).map((row) =>
-      toMinor(BigInt((row as { amount_minor: number | string }).amount_minor)),
-    ),
+  const matchedAmounts = await fetchByIds<{ amount_minor: number | string }>(
+    matches.flatMap((match) => match.source_record_ids),
+    (batch) => client.from('source_records').select('amount_minor').in('id', batch),
   );
+
+  const reconciledMinor = sumMinor(matchedAmounts.map((row) => readMinorColumn(row.amount_minor)));
 
   /** Exceptions still awaiting a reviewer — the actionable count. */
   const openCount = rows.filter((row) => row.status !== 'resolved').length;

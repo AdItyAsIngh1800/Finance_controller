@@ -28,6 +28,7 @@ import type {
   SettlementDetail,
 } from '@/core/types';
 import { decodeFromJsonb, encodeForJsonb, readMinorColumn } from './serialize';
+import { fetchAll } from './supabase/query';
 
 /** Rows are written in batches so a large upload does not exceed request limits. */
 const INSERT_BATCH_SIZE = 500;
@@ -164,18 +165,19 @@ async function loadSide(
   datasetId: string,
   side: RecordSide,
 ): Promise<NormalizedRecord[]> {
-  const { data, error } = await client
-    .from(tableForSide(side))
-    .select('id, external_ref, normalized_ref, txn_date, amount_minor, description, detail')
-    .eq('dataset_id', datasetId)
-    // Ordered so the engine sees records in a stable sequence; without this the
-    // database is free to return rows in any order and output could vary
-    // between runs on identical data.
-    .order('created_at', { ascending: true })
-    .order('id', { ascending: true });
-
-  if (error !== null) throw new Error(`Could not load ${side} records: ${error.message}`);
-  return (data ?? []).map((row) => toNormalizedRecord(row as RecordRow, side));
+  const rows = await fetchAll<RecordRow>((from, to) =>
+    client
+      .from(tableForSide(side))
+      .select('id, external_ref, normalized_ref, txn_date, amount_minor, description, detail')
+      .eq('dataset_id', datasetId)
+      // Ordered so the engine sees records in a stable sequence; without this the
+      // database is free to return rows in any order and output could vary
+      // between runs on identical data. Paging depends on it too.
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map((row) => toNormalizedRecord(row, side));
 }
 
 /** A completed reconciliation run. */

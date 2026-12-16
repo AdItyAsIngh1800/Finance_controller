@@ -18,6 +18,7 @@ import { SeverityBadge } from '@/components/severity';
 import { SummaryCards } from '@/components/summary-cards';
 import { Card, EmptyState, PageShell, SectionHeading, TableScroller } from '@/components/ui';
 import { SEVERITY_RANK, type Severity } from '@/core/taxonomy';
+import { fetchAll } from '@/lib/supabase/query';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 
 /** Reviewer workflow state, mirroring the Postgres enum. */
@@ -34,6 +35,9 @@ interface Row {
   readonly recon_runs: { readonly dataset_id: string; readonly created_at: string } | null;
 }
 
+/** Rows rendered. The figures above the table still count every finding. */
+const MAX_LISTED = 300;
+
 const STATUS_META: Readonly<Record<Status, { label: string; className: string }>> = {
   flagged: { label: 'Flagged', className: 'bg-unaccounted-wash text-unaccounted' },
   reviewing: { label: 'Reviewing', className: 'bg-undecided-wash text-undecided' },
@@ -45,17 +49,22 @@ export default async function ExceptionsPage() {
   if (user === null) redirect('/signin?next=%2Fexceptions');
 
   const client = await createClient();
-  const { data } = await client
-    .from('exceptions')
-    .select('id, type, severity, status, stated_reason, recon_run_id, recon_runs(dataset_id, created_at)')
-    .limit(300);
+  // Every row is read, because the four figures above the table count all of
+  // them. Newest first; the severity sort below is stable, so that order
+  // survives within each severity.
+  const found = await fetchAll<Row>((from, to) =>
+    client
+      .from('exceptions')
+      .select('id, type, severity, status, stated_reason, recon_run_id, recon_runs(dataset_id, created_at)')
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(from, to),
+  );
 
   // Sorted here rather than in SQL: severity is an enum whose *rank* is defined
   // in the taxonomy, and Postgres would order it alphabetically. Ordering by a
   // shared constant keeps this list and the engine's own ordering in agreement.
-  const rows = ((data ?? []) as unknown as Row[])
-    .slice()
-    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  const rows = found.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
 
   const open = rows.filter((row) => row.status !== 'resolved');
   const high = open.filter((row) => row.severity === 'high').length;
@@ -104,7 +113,13 @@ export default async function ExceptionsPage() {
         ) : (
           <section className="mt-10">
             <SectionHeading
-              trailing={<span className="font-mono text-xs text-ink-muted">{rows.length}</span>}
+              trailing={
+                <span className="font-mono text-xs text-ink-muted">
+                  {rows.length > MAX_LISTED
+                    ? `first ${MAX_LISTED} of ${rows.length}, most severe first`
+                    : rows.length}
+                </span>
+              }
             >
               All findings
             </SectionHeading>
@@ -121,7 +136,7 @@ export default async function ExceptionsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((row) => {
+                    {rows.slice(0, MAX_LISTED).map((row) => {
                       const meta = STATUS_META[row.status];
                       const datasetId = row.recon_runs?.dataset_id;
                       return (

@@ -19,6 +19,7 @@ import type { ReconDataSource } from '@/ai/agent-tools';
 import { formatMinor, toMinor } from '@/core/money';
 import type { SettlementDetail } from '@/core/types';
 import { decodeFromJsonb, readMinorColumn } from './serialize';
+import { fetchAll } from './supabase/query';
 
 /** How many rows a search returns. Enough to answer, small enough to stay readable. */
 const SEARCH_LIMIT = 10;
@@ -74,14 +75,23 @@ export function createSupabaseDataSource(
 
   return {
     async getReconciliationSummary() {
-      const [{ data: run }, { data: exceptions }, { data: matches }] = await Promise.all([
+      const [{ data: run }, exceptions, matches] = await Promise.all([
         client
           .from('recon_runs')
           .select('match_rate, source_count, ledger_count, matched_count, exception_count')
           .eq('id', runId)
           .maybeSingle(),
-        client.from('exceptions').select('type, severity').eq('recon_run_id', runId),
-        client.from('matches').select('tier').eq('recon_run_id', runId),
+        fetchAll<{ type: string; severity: string }>((from, to) =>
+          client
+            .from('exceptions')
+            .select('type, severity')
+            .eq('recon_run_id', runId)
+            .order('id')
+            .range(from, to),
+        ),
+        fetchAll<{ tier: string }>((from, to) =>
+          client.from('matches').select('tier').eq('recon_run_id', runId).order('id').range(from, to),
+        ),
       ]);
 
       if (run === null) return { error: 'That reconciliation run was not found.' };
@@ -95,12 +105,12 @@ export function createSupabaseDataSource(
 
       const byType: Record<string, number> = {};
       const bySeverity: Record<string, number> = {};
-      for (const row of (exceptions ?? []) as { type: string; severity: string }[]) {
+      for (const row of exceptions) {
         byType[row.type] = (byType[row.type] ?? 0) + 1;
         bySeverity[row.severity] = (bySeverity[row.severity] ?? 0) + 1;
       }
       const byTier: Record<string, number> = {};
-      for (const row of (matches ?? []) as { tier: string }[]) {
+      for (const row of matches) {
         byTier[row.tier] = (byTier[row.tier] ?? 0) + 1;
       }
 
