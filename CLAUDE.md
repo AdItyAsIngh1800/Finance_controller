@@ -179,7 +179,9 @@ Reconciliation runs are append-only and snapshot their thresholds into
 
 ### Supabase operational notes
 
-- Project ref `ocsrrsropbykmffcdrfj` (`Finance_controller`, ap-southeast-1).
+- Project ref `perleyvkxvrncbefkwgb` (`reckon`, ap-southeast-1). Replaced
+  `ocsrrsropbykmffcdrfj` on 16 Dec 2026, which got stuck mid-restore with an
+  empty database; do not link or push to the old ref.
 - **The Supabase MCP server is read-only** — it refuses DDL. Apply schema changes
   with `supabase db push`; the CLI is authenticated and the project is linked.
   Use MCP for inspection (`list_tables`, `get_advisors`, `execute_sql` reads).
