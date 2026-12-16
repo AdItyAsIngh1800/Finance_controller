@@ -123,6 +123,7 @@ npm run dev                    # http://localhost:3000
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | client | Publishable key — safe to expose **only because RLS is enabled** |
 | `GEMINI_API_KEY` | **server** | All Gemini calls originate server-side |
 | `GEMINI_MODEL_ID` | server | Model ID as config — provider naming drifts |
+| `GEMINI_THINKING_LEVEL` | server | Optional. `MINIMAL`, `LOW`, `MEDIUM` or `HIGH`; empty uses the model's default |
 
 ### Sign-in
 

@@ -27,7 +27,7 @@
 
 import { Type, type Schema } from '@google/genai';
 import { formatMinor, parseMinor, toMinor } from '../core/money';
-import { createGeminiClient, geminiModelId } from './gemini';
+import { createGeminiClient, geminiModelId, geminiThinkingConfig } from './gemini';
 
 /**
  * Confidence below which a field is quarantined.
@@ -171,6 +171,7 @@ export async function extractSettlementDocument(document: {
         // twice. The model is not obliged to honour this, which is one reason
         // the confidence gate exists rather than trusting a single pass.
         temperature: 0,
+        thinkingConfig: geminiThinkingConfig(),
       },
     });
 

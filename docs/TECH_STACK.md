@@ -149,6 +149,7 @@ Supabase also collapses three services into one signup — database, object stor
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | client | Publishable key — safe to expose **only because RLS is enabled** |
 | `GEMINI_API_KEY` | **server only** | All Gemini calls originate from API routes |
 | `GEMINI_MODEL_ID` | server | Model ID as an env var, not a literal — provider naming drifts |
+| `GEMINI_THINKING_LEVEL` | server | Optional. `MINIMAL`, `LOW`, `MEDIUM` or `HIGH`; empty uses the model's default |
 
 **There is deliberately no service-role key in this project.** That key bypasses RLS entirely, so a single careless import into a client component would expose every user's rows — the exact failure risk R-7 describes. Every query the app makes is on behalf of a signed-in user, so the publishable key plus their session is sufficient. Not having the key in the repo or in Vercel's environment makes the mistake impossible rather than merely discouraged.
 

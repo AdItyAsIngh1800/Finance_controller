@@ -26,7 +26,7 @@
 
 import type { Content, Part } from '@google/genai';
 import { AGENT_FUNCTIONS, callAgentFunction, type ReconDataSource } from './agent-tools';
-import { createGeminiClient, geminiModelId } from './gemini';
+import { createGeminiClient, geminiModelId, geminiThinkingConfig } from './gemini';
 
 /**
  * Ceiling on function-calling rounds.
@@ -159,6 +159,7 @@ export async function askAboutRun(
           // The agent should report, not improvise. Low temperature keeps it
           // close to what the functions actually returned.
           temperature: 0,
+          thinkingConfig: geminiThinkingConfig(),
         },
       });
 

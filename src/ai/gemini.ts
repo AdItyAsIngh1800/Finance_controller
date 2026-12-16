@@ -9,7 +9,7 @@
  * @module
  */
 
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, type ThinkingConfig } from '@google/genai';
 
 /**
  * Reads a required environment variable, stripping surrounding quotes.
@@ -36,6 +36,37 @@ function required(name: string): string {
 /** The configured model id. */
 export function geminiModelId(): string {
   return required('GEMINI_MODEL_ID');
+}
+
+/** Levels a deployment may ask for. Not every model accepts every one. */
+const THINKING_LEVELS: readonly ThinkingLevel[] = [
+  ThinkingLevel.MINIMAL,
+  ThinkingLevel.LOW,
+  ThinkingLevel.MEDIUM,
+  ThinkingLevel.HIGH,
+];
+
+/**
+ * How much the model reasons before answering, from `GEMINI_THINKING_LEVEL`.
+ *
+ * Optional, unlike the model id: every model has its own default, so leaving it
+ * unset is a working configuration. A value that is set but not recognised is an
+ * error, because ignoring it would leave the operator believing it had applied.
+ *
+ * @returns The setting to send, or `undefined` to use the model's default.
+ * @throws {Error} If the variable is set to something that is not a level.
+ */
+export function geminiThinkingConfig(): ThinkingConfig | undefined {
+  if ((process.env.GEMINI_THINKING_LEVEL ?? '').trim().length === 0) return undefined;
+
+  const value = required('GEMINI_THINKING_LEVEL').toUpperCase();
+  const thinkingLevel = THINKING_LEVELS.find((level) => level === value);
+  if (thinkingLevel === undefined) {
+    throw new Error(
+      `GEMINI_THINKING_LEVEL is "${value}". Use one of: ${THINKING_LEVELS.join(', ')}.`,
+    );
+  }
+  return { thinkingLevel };
 }
 
 /**
