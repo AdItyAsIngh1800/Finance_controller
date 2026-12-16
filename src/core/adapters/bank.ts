@@ -24,16 +24,16 @@ import { MoneyParseError, parseMinor, toMinor, type Minor } from '../money';
 import { normalizeRef } from '../refs';
 import type { BankDetail, NormalizedRecord, RecordSide } from '../types';
 import { columnReader, missingColumns, parseCsv, type CsvRow, type CsvTable } from './csv';
-import type { AdapterResult, RowError } from './types';
+import type { AdapterResult, RowError, TableOptions } from './types';
 
 /**
  * Columns without which the file cannot be interpreted.
  *
  * `debit` and `credit` are both required to be *present*, though each row fills
- * only one. A statement exporting a single signed `amount` column instead is
- * not supported — see docs/EVALUATION.md §6.
+ * only one. Files with a single amount column are rearranged into this layout
+ * first, by `columns.ts`.
  */
-const REQUIRED_COLUMNS = ['txn_date', 'reference', 'debit', 'credit'] as const;
+export const BANK_REQUIRED_COLUMNS = ['txn_date', 'reference', 'debit', 'credit'] as const;
 
 /**
  * Reads an optional monetary column, returning `null` when blank.
@@ -81,7 +81,26 @@ export function parseBankCsv(text: string, side: RecordSide): AdapterResult {
     };
   }
 
-  const absent = missingColumns(table, REQUIRED_COLUMNS);
+  return readBankTable(table, side);
+}
+
+/**
+ * Converts a table in the app's own bank layout into records.
+ *
+ * Split from {@link parseBankCsv} so a file in some other layout can be
+ * rearranged into this one first and then go through exactly the same checks.
+ *
+ * @param table - Rows under the app's own column names.
+ * @param side - Which side of the reconciliation this file represents.
+ * @param options - Differences for a rearranged file.
+ * @returns Records converted, plus an error for each row that could not be.
+ */
+export function readBankTable(
+  table: CsvTable,
+  side: RecordSide,
+  options: TableOptions = {},
+): AdapterResult {
+  const absent = missingColumns(table, BANK_REQUIRED_COLUMNS);
   if (absent.length > 0) {
     return {
       records: [],
@@ -90,7 +109,7 @@ export function parseBankCsv(text: string, side: RecordSide): AdapterResult {
           lineNumber: 1,
           reason:
             `missing required column(s): ${absent.join(', ')}. ` +
-            `Expected at least ${REQUIRED_COLUMNS.join(', ')}.`,
+            `Expected at least ${BANK_REQUIRED_COLUMNS.join(', ')}.`,
         },
       ],
     };
@@ -104,7 +123,7 @@ export function parseBankCsv(text: string, side: RecordSide): AdapterResult {
     const rowErrorCount = errors.length;
 
     const externalRef = (read(row, 'reference') ?? '').trim();
-    if (externalRef.length === 0) {
+    if (externalRef.length === 0 && options.allowBlankReference !== true) {
       errors.push({ lineNumber: row.lineNumber, column: 'reference', reason: 'reference is empty' });
     }
 
@@ -117,8 +136,12 @@ export function parseBankCsv(text: string, side: RecordSide): AdapterResult {
       });
     }
 
-    const debit = optionalAmount(read, row, 'debit', errors);
-    const credit = optionalAmount(read, row, 'credit', errors);
+    let debit = optionalAmount(read, row, 'debit', errors);
+    let credit = optionalAmount(read, row, 'credit', errors);
+    // Many exports print 0.00 in the column that does not apply. Beside a real
+    // amount it means the same as a blank.
+    if (debit === 0n && credit !== null) debit = null;
+    else if (credit === 0n && debit !== null) credit = null;
 
     if (debit !== null && credit !== null) {
       errors.push({

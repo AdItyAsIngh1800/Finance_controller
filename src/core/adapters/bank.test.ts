@@ -65,6 +65,13 @@ describe('sign convention', () => {
     expect(result.errors[0]?.reason).toContain('neither');
   });
 
+  it('reads 0.00 beside a real amount as the column that does not apply', () => {
+    const csv = `${HEADER}\nb-1,2026-08-14,x,UTR1,0.00,100.00,,In\nb-2,2026-08-14,x,UTR2,40.00,0.00,,Out\n`;
+    const result = parseBankCsv(csv, 'source');
+    expect(result.errors).toEqual([]);
+    expect(result.records.map((record) => record.amountMinor)).toEqual([10_000n, -4_000n]);
+  });
+
   it('distinguishes a blank column from a zero amount', () => {
     // A blank debit means "not a debit". A debit of 0.00 is a zero-value debit.
     // Collapsing the two would make direction ambiguous.

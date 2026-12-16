@@ -39,5 +39,17 @@ export interface AdapterResult {
   readonly errors: readonly RowError[];
 }
 
+/** How a file rearranged by `columns.ts` differs from the app's own layout. */
+export interface TableOptions {
+  /**
+   * Accept rows with no reference. Real statements have them: a bank charge
+   * carries no UTR. Such a row can only ever be suggested, never matched
+   * automatically, because the engine treats a blank reference as no evidence.
+   */
+  readonly allowBlankReference?: boolean;
+  /** What the client's file calls its two fee columns. */
+  readonly feeLabels?: readonly [string, string];
+}
+
 /** Parses one side of one domain's file format. */
 export type Adapter = (text: string, side: RecordSide) => AdapterResult;
