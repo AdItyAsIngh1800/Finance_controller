@@ -47,6 +47,7 @@ import type {
   SettlementDetail,
 } from '../types';
 import {
+  byContent,
   exactRefKey,
   findExactSubsets,
   linkedGroups,
@@ -302,8 +303,12 @@ function contested(group: RecordGroup, statedReason: string): ReconException {
  */
 export function reconcile(input: ReconInput): ReconResult {
   const { params } = input;
-  const availableSource: Pool = new Map(input.source.map((record) => [record.id, record]));
-  const availableLedger: Pool = new Map(input.ledger.map((record) => [record.id, record]));
+  // Everything below walks these in order, so sorting once here is what makes
+  // the output independent of the order rows were uploaded or read back in.
+  const allSources = [...input.source].sort(byContent);
+  const allLedgers = [...input.ledger].sort(byContent);
+  const availableSource: Pool = new Map(allSources.map((record) => [record.id, record]));
+  const availableLedger: Pool = new Map(allLedgers.map((record) => [record.id, record]));
 
   const matches: Match[] = [];
   const exceptions: ReconException[] = [];
@@ -638,8 +643,8 @@ export function reconcile(input: ReconInput): ReconResult {
   // Raised against automatic matches: the money is accounted for, it simply
   // moved on a different day. This is why the exception is low severity. A
   // person accepting a suggestion has already seen both dates.
-  const sourceById = new Map(input.source.map((record) => [record.id, record]));
-  const ledgerById = new Map(input.ledger.map((record) => [record.id, record]));
+  const sourceById = new Map(allSources.map((record) => [record.id, record]));
+  const ledgerById = new Map(allLedgers.map((record) => [record.id, record]));
   for (const match of matches) {
     if (match.status !== 'auto' || Math.abs(match.dayDelta) <= params.dateWindowDays) continue;
     exceptions.push(
@@ -658,7 +663,7 @@ export function reconcile(input: ReconInput): ReconResult {
   // Checked on source records only: the settlement report is the external claim
   // being verified, and the ledger's copy of it is not independent evidence.
   if (input.domain === 'settlement') {
-    for (const record of input.source) {
+    for (const record of allSources) {
       if (record.detail.kind !== 'settlement') continue;
       const detail: SettlementDetail = record.detail;
       const implied = subMinor(

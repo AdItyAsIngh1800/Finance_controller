@@ -94,7 +94,7 @@ export interface RecordGroup {
 }
 
 /** Orders records by what they say, so output never depends on file order. */
-function byContent(a: NormalizedRecord, b: NormalizedRecord): number {
+export function byContent(a: NormalizedRecord, b: NormalizedRecord): number {
   const keyA = `${a.date}|${a.normalizedRef}|${a.id}`;
   const keyB = `${b.date}|${b.normalizedRef}|${b.id}`;
   return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;

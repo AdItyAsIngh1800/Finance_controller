@@ -173,20 +173,7 @@ describe('determinism', () => {
       source: [...dataset.source].reverse(),
       ledger: [...dataset.ledger].reverse(),
     });
-    const forward = run(dataset);
-    // Ordering may permute the output, but the findings themselves must agree.
-    const findings = (result: ReconResult) =>
-      [
-        ...result.matches.map((m) => [m.status, m.tier, [...m.sourceRecordIds].sort(), m.ledgerEntryIds]),
-        ...result.exceptions.map((e) => [
-          e.type,
-          [...e.sourceRecordIds].sort(),
-          [...e.ledgerEntryIds].sort(),
-        ]),
-      ]
-        .map((item) => JSON.stringify(item))
-        .sort();
-    expect(findings(reversed)).toEqual(findings(forward));
+    expect(stableStringify(reversed)).toBe(stableStringify(run(dataset)));
   });
 });
 
