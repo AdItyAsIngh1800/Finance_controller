@@ -15,14 +15,30 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { readSearchTerm, type ReconDataSource } from '@/ai/agent-tools';
+import { MATCH_STATUS_MEANING, readSearchTerm, type ReconDataSource } from '@/ai/agent-tools';
 import { formatMinor, toMinor } from '@/core/money';
-import type { SettlementDetail } from '@/core/types';
+import type { MatchStatus, SettlementDetail } from '@/core/types';
 import { decodeFromJsonb, readMinorColumn } from './serialize';
-import { fetchAll } from './supabase/query';
+import { fetchAll, fetchByIds } from './supabase/query';
 
 /** How many rows a search returns. Enough to answer, small enough to stay readable. */
 const SEARCH_LIMIT = 10;
+
+/** PostgREST filter for rows that had not been replaced at the given moment. */
+const presentAt = (moment: string): string =>
+  `superseded_at.is.null,superseded_at.gt."${moment}"`;
+
+/**
+ * Unwraps a response, failing loudly. Reporting a failed query as "no records
+ * found" would have the agent state something false about money.
+ */
+function rowsOf<T>(response: {
+  data: readonly unknown[] | null;
+  error: { message: string } | null;
+}): T[] {
+  if (response.error !== null) throw new Error(response.error.message);
+  return (response.data ?? []) as T[];
+}
 
 /** An evidence line as stored. */
 interface StoredEvidence {
@@ -60,6 +76,22 @@ export function createSupabaseDataSource(
     }));
   };
 
+  /**
+   * When this run happened, which decides the records it could see.
+   *
+   * Uploading a newer file retires the old rows but keeps them, so a question
+   * about an earlier run is answered from what that run compared.
+   */
+  const readRunTime = async (): Promise<string> => {
+    const { data, error } = await client
+      .from('recon_runs')
+      .select('created_at')
+      .eq('id', runId)
+      .single();
+    if (error !== null) throw new Error(`Could not read the run: ${error.message}`);
+    return (data as { created_at: string }).created_at;
+  };
+
   /** Resolves record ids to their external references. */
   const referencesFor = async (ids: readonly string[]): Promise<string> => {
     if (ids.length === 0) return '';
@@ -78,7 +110,7 @@ export function createSupabaseDataSource(
       const [{ data: run }, exceptions, matches] = await Promise.all([
         client
           .from('recon_runs')
-          .select('match_rate, source_count, ledger_count, matched_count, exception_count')
+          .select('match_rate, source_count, ledger_count, matched_count, suggested_count, exception_count')
           .eq('id', runId)
           .maybeSingle(),
         fetchAll<{ type: string; severity: string }>((from, to) =>
@@ -86,11 +118,17 @@ export function createSupabaseDataSource(
             .from('exceptions')
             .select('type, severity')
             .eq('recon_run_id', runId)
+            .eq('active', true)
             .order('id')
             .range(from, to),
         ),
-        fetchAll<{ tier: string }>((from, to) =>
-          client.from('matches').select('tier').eq('recon_run_id', runId).order('id').range(from, to),
+        fetchAll<{ tier: string; status: MatchStatus }>((from, to) =>
+          client
+            .from('matches')
+            .select('tier, status')
+            .eq('recon_run_id', runId)
+            .order('id')
+            .range(from, to),
         ),
       ]);
 
@@ -100,6 +138,7 @@ export function createSupabaseDataSource(
         source_count: number;
         ledger_count: number;
         matched_count: number;
+        suggested_count: number;
         exception_count: number;
       };
 
@@ -110,8 +149,12 @@ export function createSupabaseDataSource(
         bySeverity[row.severity] = (bySeverity[row.severity] ?? 0) + 1;
       }
       const byTier: Record<string, number> = {};
+      const byStatus: Record<MatchStatus, number> = { auto: 0, suggested: 0, accepted: 0, rejected: 0 };
       for (const row of matches) {
-        byTier[row.tier] = (byTier[row.tier] ?? 0) + 1;
+        byStatus[row.status] += 1;
+        if (row.status === 'auto' || row.status === 'accepted') {
+          byTier[row.tier] = (byTier[row.tier] ?? 0) + 1;
+        }
       }
 
       return {
@@ -121,6 +164,11 @@ export function createSupabaseDataSource(
         matchedRecords: summary.matched_count,
         exceptions: summary.exception_count,
         matchesByTier: byTier,
+        matchedAutomatically: byStatus.auto,
+        matchedByAPerson: byStatus.accepted,
+        suggestedMatchesWaiting: byStatus.suggested,
+        sourceRecordsWaiting: summary.suggested_count,
+        statusMeaning: MATCH_STATUS_MEANING,
         exceptionsByType: byType,
         exceptionsBySeverity: bySeverity,
         severityMeaning: {
@@ -139,6 +187,7 @@ export function createSupabaseDataSource(
         )
         .eq('id', exceptionId)
         .eq('recon_run_id', runId)
+        .eq('active', true)
         .maybeSingle();
 
       if (data === null) return { error: `No exception with id "${exceptionId}" in this run.` };
@@ -191,23 +240,32 @@ export function createSupabaseDataSource(
       };
 
       const columns = 'external_ref, txn_date, amount_minor, detail';
-      const [{ data: source }, { data: ledger }] = await Promise.all([
-        client
-          .from('source_records')
-          .select(columns)
-          .eq('dataset_id', datasetId)
-          .ilike('external_ref', reference.trim())
-          .maybeSingle(),
-        client
-          .from('ledger_entries')
-          .select(columns)
-          .eq('dataset_id', datasetId)
-          .ilike('external_ref', reference.trim())
-          .maybeSingle(),
+      const seenAt = await readRunTime();
+      const readSide = async (table: 'source_records' | 'ledger_entries') =>
+        rowsOf<unknown>(
+          await client
+            .from(table)
+            .select(columns)
+            .eq('dataset_id', datasetId)
+            .lte('created_at', seenAt)
+            .or(presentAt(seenAt))
+            .ilike('external_ref', reference.trim())
+            .limit(2),
+        );
+      const [sources, ledgers] = await Promise.all([
+        readSide('source_records'),
+        readSide('ledger_entries'),
       ]);
+      // Two records can share a reference. Saying "not found", or describing
+      // one of them as if it were the only one, would both be false.
+      if (sources.length > 1 || ledgers.length > 1) {
+        return {
+          error: `More than one record has the reference "${reference}". Use findRecords to list them.`,
+        };
+      }
 
-      const sourceSide = present(source);
-      const ledgerSide = present(ledger);
+      const sourceSide = present(sources[0]);
+      const ledgerSide = present(ledgers[0]);
       if (sourceSide === null && ledgerSide === null) {
         return { error: `No settlement record found for "${reference}".` };
       }
@@ -226,17 +284,17 @@ export function createSupabaseDataSource(
         readonly amount_minor: string | number;
       }
 
-      /**
-       * Unwraps a response, failing loudly. Reporting a failed query as "no
-       * records found" would have the agent state something false about money.
-       */
-      const rowsOf = <T,>(response: {
-        data: readonly unknown[] | null;
-        error: { message: string } | null;
-      }): T[] => {
-        if (response.error !== null) throw new Error(response.error.message);
-        return (response.data ?? []) as T[];
-      };
+      /** A match as this search reads it. */
+      interface FoundMatch {
+        readonly id: string;
+        readonly status: MatchStatus;
+        readonly source_record_ids: string[];
+        readonly ledger_entry_ids: string[];
+        readonly amount_delta_minor: string | number;
+        readonly rationale: string;
+      }
+
+      const seenAt = await readRunTime();
 
       /** Finds one side's records under every reading of the term. */
       const searchSide = async (table: 'source_records' | 'ledger_entries') => {
@@ -246,6 +304,8 @@ export function createSupabaseDataSource(
             .from(table)
             .select('id, external_ref, txn_date, amount_minor')
             .eq('dataset_id', datasetId)
+            .lte('created_at', seenAt)
+            .or(presentAt(seenAt))
             .order('id')
             .limit(SEARCH_LIMIT + 1);
         const responses = await Promise.all([
@@ -274,6 +334,7 @@ export function createSupabaseDataSource(
           .from('exceptions')
           .select('id, type, severity, stated_reason')
           .eq('recon_run_id', runId)
+          .eq('active', true)
           .order('id')
           .limit(SEARCH_LIMIT);
       // A stated reason need not mention the date or amount searched for, so the
@@ -285,6 +346,41 @@ export function createSupabaseDataSource(
           searchExceptions().overlaps('ledger_entry_ids', ledgers.map((record) => record.id)),
         ])
       ).flatMap((response) => rowsOf<{ id: string }>(response));
+
+      const searchMatches = () =>
+        client
+          .from('matches')
+          .select('id, status, source_record_ids, ledger_entry_ids, amount_delta_minor, rationale')
+          .eq('recon_run_id', runId)
+          .order('id')
+          .limit(SEARCH_LIMIT);
+      const matches = (
+        await Promise.all([
+          searchMatches().overlaps('source_record_ids', sources.map((record) => record.id)),
+          searchMatches().overlaps('ledger_entry_ids', ledgers.map((record) => record.id)),
+        ])
+      ).flatMap((response) => rowsOf<FoundMatch>(response));
+      const shownMatches = [...new Map(matches.map((row) => [row.id, row])).values()].slice(
+        0,
+        SEARCH_LIMIT,
+      );
+      // A match can reach a record the search itself did not find.
+      const references = new Map(
+        (
+          await Promise.all([
+            fetchByIds<{ id: string; external_ref: string }>(
+              shownMatches.flatMap((row) => row.source_record_ids),
+              (batch) => client.from('source_records').select('id, external_ref').in('id', batch),
+            ),
+            fetchByIds<{ id: string; external_ref: string }>(
+              shownMatches.flatMap((row) => row.ledger_entry_ids),
+              (batch) => client.from('ledger_entries').select('id, external_ref').in('id', batch),
+            ),
+          ])
+        )
+          .flat()
+          .map((row) => [row.id, row.external_ref]),
+      );
 
       const asRecord = (side: 'source' | 'ledger') => (record: FoundRecord) => ({
         id: record.id,
@@ -304,6 +400,14 @@ export function createSupabaseDataSource(
           0,
           SEARCH_LIMIT,
         ),
+        matches: shownMatches.map((row) => ({
+          status: row.status,
+          meaning: MATCH_STATUS_MEANING[row.status],
+          source: row.source_record_ids.map((id) => references.get(id) ?? ''),
+          ledger: row.ledger_entry_ids.map((id) => references.get(id) ?? ''),
+          difference: formatMinor(readMinorColumn(row.amount_delta_minor)),
+          reason: row.rationale,
+        })),
       };
     },
   };

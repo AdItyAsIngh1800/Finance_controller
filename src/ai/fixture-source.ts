@@ -14,8 +14,8 @@
  */
 
 import { absMinor, formatMinor } from '../core/money';
-import type { EvidenceLine, NormalizedRecord, ReconResult, SettlementDetail } from '../core/types';
-import { readSearchTerm, type ReconDataSource } from './agent-tools';
+import type { EvidenceLine, MatchStatus, NormalizedRecord, ReconResult, SettlementDetail } from '../core/types';
+import { MATCH_STATUS_MEANING, readSearchTerm, type ReconDataSource } from './agent-tools';
 
 /** Renders an evidence line with amounts already formatted. */
 function presentEvidence(line: EvidenceLine): Record<string, string> {
@@ -65,6 +65,12 @@ export function createFixtureDataSource(
       for (const exception of result.exceptions) {
         bySeverity[exception.severity] = (bySeverity[exception.severity] ?? 0) + 1;
       }
+      const byTier: Record<string, number> = {};
+      for (const match of result.matches) {
+        if (match.status !== 'suggested') byTier[match.tier] = (byTier[match.tier] ?? 0) + 1;
+      }
+      const withStatus = (status: MatchStatus): number =>
+        result.matches.filter((match) => match.status === status).length;
 
       return {
         matchRate: `${(result.stats.matchRate * 100).toFixed(1)}%`,
@@ -72,7 +78,12 @@ export function createFixtureDataSource(
         ledgerRecords: result.stats.ledgerCount,
         matchedRecords: result.stats.matchedCount,
         exceptions: result.stats.exceptionCount,
-        matchesByTier: result.stats.matchesByTier,
+        matchesByTier: byTier,
+        matchedAutomatically: withStatus('auto'),
+        matchedByAPerson: withStatus('accepted'),
+        suggestedMatchesWaiting: withStatus('suggested'),
+        sourceRecordsWaiting: result.stats.suggestedCount,
+        statusMeaning: MATCH_STATUS_MEANING,
         exceptionsByType: result.stats.exceptionsByType,
         exceptionsBySeverity: bySeverity,
         severityMeaning: {
@@ -176,6 +187,19 @@ export function createFixtureDataSource(
               ...entry.exception.ledgerEntryIds,
             ]),
             statedReason: entry.exception.statedReason,
+          })),
+        matches: result.matches
+          .filter((match) =>
+            [...match.sourceRecordIds, ...match.ledgerEntryIds].some((id) => foundIds.has(id)),
+          )
+          .slice(0, 10)
+          .map((match) => ({
+            status: match.status,
+            meaning: MATCH_STATUS_MEANING[match.status],
+            source: match.sourceRecordIds.map((id) => byId.get(id)?.externalRef ?? ''),
+            ledger: match.ledgerEntryIds.map((id) => byId.get(id)?.externalRef ?? ''),
+            difference: formatMinor(match.amountDeltaMinor),
+            reason: match.rationale,
           })),
       };
     },

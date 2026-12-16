@@ -19,6 +19,20 @@
 import { Type, type FunctionDeclaration } from '@google/genai';
 import { isIsoDate } from '../core/dates';
 import { absMinor, parseMinor, type Minor } from '../core/money';
+import type { MatchStatus } from '../core/types';
+
+/**
+ * What each match status means, sent with the data rather than left to the model.
+ *
+ * A suggestion reads a lot like a match. Without the sentence beside it, an
+ * answer could call a record reconciled that nobody has confirmed.
+ */
+export const MATCH_STATUS_MEANING: Readonly<Record<MatchStatus, string>> = {
+  auto: 'Matched automatically because the references agree. Reconciled.',
+  accepted: 'Confirmed by a person. Reconciled.',
+  suggested: 'Only a suggestion, waiting for a person. Not reconciled.',
+  rejected: 'A person said these do not belong together. Not reconciled.',
+};
 
 /**
  * Everything the agent is permitted to know.
@@ -28,13 +42,13 @@ import { absMinor, parseMinor, type Minor } from '../core/money';
  * rather than reporting it.
  */
 export interface ReconDataSource {
-  /** Headline figures for a run: match rate, counts, tier breakdown. */
+  /** Headline figures for a run: match rate, counts, what waits for a person. */
   getReconciliationSummary(): Promise<unknown>;
   /** One exception in full, including its evidence lines. */
   getExceptionDetail(exceptionId: string): Promise<unknown>;
   /** The gross → fees → refunds → chargebacks → net breakdown for a record. */
   getSettlementBreakdown(reference: string): Promise<unknown>;
-  /** Records and exceptions matching a reference, amount, or date. */
+  /** Records, exceptions and matches for a reference, amount, or date. */
   findRecords(query: string): Promise<unknown>;
 }
 
@@ -74,7 +88,8 @@ export const AGENT_FUNCTIONS: readonly FunctionDeclaration[] = [
     name: 'getReconciliationSummary',
     description:
       'Overall results of this reconciliation run: match rate, how many records matched, ' +
-      'counts of each exception type, and how many matches each tier produced. ' +
+      'how many suggested matches wait for a person, counts of each exception type, and how ' +
+      'many matches each tier produced. ' +
       'Use this for questions about the run as a whole.',
     parameters: { type: Type.OBJECT, properties: {} },
   },
@@ -110,7 +125,8 @@ export const AGENT_FUNCTIONS: readonly FunctionDeclaration[] = [
   {
     name: 'findRecords',
     description:
-      'Search this run for records and exceptions by reference, amount, or date. ' +
+      'Search this run for records, with their exceptions and matches, by reference, amount, ' +
+      'or date. ' +
       'Use this first when the question names something specific.',
     parameters: {
       type: Type.OBJECT,

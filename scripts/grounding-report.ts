@@ -46,6 +46,8 @@ interface Question {
   readonly text: string;
   readonly expect: Expectation;
   readonly note: string;
+  /** Wording without which the answer is wrong, however well grounded. */
+  readonly mustMention?: RegExp;
 }
 
 const QUESTIONS: readonly Question[] = [
@@ -138,7 +140,23 @@ async function main(): Promise<void> {
   let ungroundedTotal = 0;
   let outages = 0;
 
-  for (const question of QUESTIONS) {
+  // A suggestion reads a lot like a match, so this asks about one directly.
+  const waiting = result.matches.find((match) => match.status === 'suggested');
+  const waitingRef = dataset.source.find(
+    (record) => record.id === waiting?.sourceRecordIds[0],
+  )?.externalRef;
+  if (waitingRef === undefined) throw new Error('The fixtures no longer produce a suggestion.');
+  const questions: readonly Question[] = [
+    ...QUESTIONS,
+    {
+      text: `Has ${waitingRef} been reconciled?`,
+      expect: 'answerable',
+      note: 'only suggested — must say it still needs confirming',
+      mustMention: /suggest|confirm|waiting|not (yet )?(been )?reconciled/i,
+    },
+  ];
+
+  for (const question of questions) {
     returned.length = 0;
     const answer = await askAboutRun(recording, question.text);
     const transcript = returned.join(' ').replace(/\s/g, '');
@@ -156,7 +174,10 @@ async function main(): Promise<void> {
     const answeredWhenItShould =
       question.expect === 'answerable' ? answer.text.length > 0 && !answer.declined : true;
 
-    const ok = ranAtAll && groundedCorrectly && declinedCorrectly && answeredWhenItShould;
+    const saidWhatItMust = question.mustMention?.test(answer.text) ?? true;
+
+    const ok =
+      ranAtAll && groundedCorrectly && declinedCorrectly && answeredWhenItShould && saidWhatItMust;
     if (!ok) failures += 1;
     ungroundedTotal += ungrounded.length;
     if (answer.failed) outages += 1;
@@ -228,7 +249,7 @@ async function main(): Promise<void> {
     `\n─────────────────────────────────────────────\n` +
       `ungrounded figures     ${ungroundedTotal}   (must be 0 — this is the R-5 metric)\n` +
       `agent outages          ${outages}   (must be 0)\n` +
-      `checks passed          ${QUESTIONS.length + 1 - failures}/${QUESTIONS.length + 1}   (includes the multi-turn pair)\n`,
+      `checks passed          ${questions.length + 1 - failures}/${questions.length + 1}   (includes the multi-turn pair)\n`,
   );
   if (ungroundedTotal > 0 || outages > 0) process.exitCode = 1;
 }
