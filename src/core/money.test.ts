@@ -71,6 +71,18 @@ describe('parseMinor', () => {
   // The deliberate choice: reject rather than round. Rounding here would create
   // a discrepancy the engine later reports as a mismatch, with no way to trace
   // it back to the parse.
+  it('reads the ways Indian exports write an amount', () => {
+    for (const text of ['Rs. 1,250.50', 'Rs1250.50', 'INR 1250.50', '1250.50 INR', '1250.500']) {
+      expect(parseMinor(text), text).toBe(125_050n);
+    }
+    for (const text of ['1250.50-', '-Rs. 1250.50', '(Rs. 1,250.50)', 'INR -1250.50']) {
+      expect(parseMinor(text), text).toBe(-125_050n);
+    }
+    for (const text of ['-500-', '5rs0', 'Rs.', '-', '1250.505', '970,00', '1.250,5-']) {
+      expect(() => parseMinor(text), text).toThrow(MoneyParseError);
+    }
+  });
+
   it('rejects more than two decimal places instead of rounding', () => {
     expect(() => parseMinor('37.505')).toThrow(MoneyParseError);
     expect(() => parseMinor('37.505')).toThrow(/refusing to round/);
@@ -84,7 +96,7 @@ describe('parseMinor', () => {
   it('rejects non-numeric input', () => {
     expect(() => parseMinor('abc')).toThrow(MoneyParseError);
     expect(() => parseMinor('12.3.4')).toThrow(MoneyParseError);
-    expect(() => parseMinor('1,2 50-')).toThrow(MoneyParseError);
+    expect(() => parseMinor('1250+')).toThrow(MoneyParseError);
   });
 
   it('reports the offending input on the error', () => {

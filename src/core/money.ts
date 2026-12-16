@@ -90,9 +90,10 @@ export function fromMinor(value: Minor): bigint {
 /**
  * Parses a human or machine written amount into exact minor units.
  *
- * Accepts optional currency symbols, thousands separators, surrounding
- * whitespace, a leading minus sign, and accounting-style parentheses for
- * negatives. The fractional part must not exceed {@link CURRENCY_SCALE} digits.
+ * Accepts optional currency symbols (`₹`, `Rs.`, `INR`), thousands separators,
+ * surrounding whitespace, a minus sign on either end, and accounting-style
+ * parentheses for negatives. The fractional part must not exceed
+ * {@link CURRENCY_SCALE} digits, not counting zeros that add nothing.
  *
  * **Excess precision is rejected, not rounded.** A value like `"37.505"` throws
  * rather than silently becoming `37.50`. Rounding an input would introduce a
@@ -120,11 +121,21 @@ export function parseMinor(input: string): Minor {
     throw new MoneyParseError(input, 'value is empty');
   }
 
+  // "970,00" is 970.00 in European files. Dropping the comma would read it as
+  // 97,000, so it is refused. Thousands separators always leave three digits.
+  if (/,\d{1,2}\D*$/.test(trimmed)) {
+    throw new MoneyParseError(input, 'a comma is used as the decimal point');
+  }
+
   // Strip currency symbols, thousands separators and internal spaces first.
   // Sign markers must be detected *after* this: real exports place the symbol
   // either inside or outside the parentheses ("₹(412.00)" and "(₹412.00)" are
   // both encountered), so detecting parentheses on the raw string misses one.
-  const cleaned = trimmed.replace(/[₹$€£,\s]/g, '');
+  const cleaned = trimmed
+    .replace(/[₹$€£,\s]/g, '')
+    // Anchored to the ends, so letters inside the number still reject it.
+    .replace(/^([-(]*)(?:rs\.?|inr)/i, '$1')
+    .replace(/(?:rs\.?|inr)(\)?)$/i, '$1');
   if (cleaned.length === 0) {
     throw new MoneyParseError(input, 'no digits present');
   }
@@ -133,14 +144,21 @@ export function parseMinor(input: string): Minor {
   const isParenthesised = cleaned.startsWith('(') && cleaned.endsWith(')');
   const unwrapped = isParenthesised ? cleaned.slice(1, -1) : cleaned;
 
-  const isMinusSigned = unwrapped.startsWith('-');
-  const unsigned = isMinusSigned ? unwrapped.slice(1) : unwrapped;
+  // Several accounting packages print the minus after the number: "500.00-".
+  const isMinusSigned = unwrapped.startsWith('-') || unwrapped.endsWith('-');
+  const unsigned = unwrapped.startsWith('-')
+    ? unwrapped.slice(1)
+    : unwrapped.endsWith('-')
+      ? unwrapped.slice(0, -1)
+      : unwrapped;
 
   if (!/^\d+(\.\d+)?$/.test(unsigned)) {
     throw new MoneyParseError(input, 'contains unexpected characters');
   }
 
-  const [integerPart = '', fractionPart = ''] = unsigned.split('.');
+  const [integerPart = '', statedFraction = ''] = unsigned.split('.');
+  // "1250.500" is exact: dropping the last zero changes nothing.
+  const fractionPart = statedFraction.replace(/0+$/, '');
 
   if (fractionPart.length > CURRENCY_SCALE) {
     throw new MoneyParseError(

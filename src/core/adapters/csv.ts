@@ -1,5 +1,5 @@
 /**
- * RFC 4180 CSV parser.
+ * RFC 4180 CSV parser, for commas, tabs and semicolons.
  *
  * Hand-rolled rather than taken from a dependency, because the surface actually
  * needed here is small and the edge cases are worth stating explicitly rather
@@ -23,6 +23,9 @@ export interface CsvRow {
   readonly values: readonly string[];
 }
 
+/** Separators exports use. Bank portals often save tabs under a `.csv` name. */
+const DELIMITERS = [',', '\t', ';'] as const;
+
 /** A parsed CSV table. */
 export interface CsvTable {
   /** Header names, trimmed and lowercased for case-insensitive lookup. */
@@ -44,11 +47,29 @@ export class CsvParseError extends Error {
 }
 
 /**
- * Parses CSV text into a header and rows.
+ * Splits delimited text into lines of cells.
  *
  * Blank lines are skipped rather than treated as empty rows: exports frequently
  * end with one, and a trailing empty record would be reported as a malformed row
  * on every otherwise-valid file.
+ *
+ * @param text - Raw file contents.
+ * @returns Every line that is not blank, including any above the headings.
+ * @throws {CsvParseError} If the text is empty, or a quoted field is unterminated.
+ */
+export function parseGrid(text: string): readonly CsvRow[] {
+  // Excel and several bank portals prefix exports with a BOM. Left in place it
+  // becomes part of the first header name, and every column lookup then fails
+  // for reasons invisible in a diff.
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const { records, unterminatedAt } = splitCells(source, detectDelimiter(source));
+  if (unterminatedAt !== null) throw new CsvParseError('unterminated quoted field', unterminatedAt);
+  if (records.length === 0) throw new CsvParseError('file is empty');
+  return records;
+}
+
+/**
+ * Parses text whose first line is the headings.
  *
  * @param text - Raw file contents.
  * @returns The parsed table.
@@ -59,18 +80,44 @@ export class CsvParseError extends Error {
  * // { header: ['a','b'], rows: [{ lineNumber: 2, values: ['1','x,y'] }] }
  */
 export function parseCsv(text: string): CsvTable {
-  // Excel and several bank portals prefix exports with a BOM. Left in place it
-  // becomes part of the first header name, and every column lookup then fails
-  // for reasons invisible in a diff.
-  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const [header, ...rows] = parseGrid(text);
+  return { header: (header?.values ?? []).map((name) => name.trim().toLowerCase()), rows };
+}
 
+/**
+ * Picks the separator that splits the most lines to the same width.
+ *
+ * Counting separators would be fooled by a tab-separated statement full of
+ * amounts like `1,25,000.00`. Lines agreeing on a width are not.
+ */
+function detectDelimiter(source: string): string {
+  // ponytail: judged on the first 64,000 characters, so a file that changes
+  // separator partway is misread. Judge the whole text if one ever turns up.
+  const sample = source.slice(0, 64_000);
+  let best: { delimiter: string; lines: number } = { delimiter: ',', lines: 0 };
+  for (const delimiter of DELIMITERS) {
+    const widths = new Map<number, number>();
+    for (const { values } of splitCells(sample, delimiter).records) {
+      if (values.length > 1) widths.set(values.length, (widths.get(values.length) ?? 0) + 1);
+    }
+    const lines = Math.max(0, ...widths.values());
+    // Strictly more, so a tie keeps the comma.
+    if (lines > best.lines) best = { delimiter, lines };
+  }
+  return best.delimiter;
+}
+
+/** Splits text on one separator, reporting an unclosed quote instead of throwing. */
+function splitCells(
+  source: string,
+  delimiter: string,
+): { readonly records: readonly CsvRow[]; readonly unterminatedAt: number | null } {
   const records: { lineNumber: number; values: string[] }[] = [];
   let field = '';
   let values: string[] = [];
   let inQuotes = false;
   let line = 1;
   let recordStartLine = 1;
-  let sawAnyChar = false;
 
   /** Closes the current field. */
   const endField = (): void => {
@@ -90,7 +137,6 @@ export function parseCsv(text: string): CsvTable {
   for (let index = 0; index < source.length; index += 1) {
     const char = source[index];
     if (char === undefined) continue;
-    sawAnyChar = true;
 
     if (inQuotes) {
       if (char === '"') {
@@ -112,7 +158,7 @@ export function parseCsv(text: string): CsvTable {
       case '"':
         inQuotes = true;
         break;
-      case ',':
+      case delimiter:
         endField();
         break;
       case '\r':
@@ -130,27 +176,11 @@ export function parseCsv(text: string): CsvTable {
     }
   }
 
-  if (inQuotes) {
-    throw new CsvParseError('unterminated quoted field', recordStartLine);
-  }
+  if (inQuotes) return { records, unterminatedAt: recordStartLine };
 
   // Flush a final record not followed by a newline.
   if (field.length > 0 || values.length > 0) endRecord();
-
-  if (!sawAnyChar || records.length === 0) {
-    throw new CsvParseError('file is empty');
-  }
-
-  const headerRecord = records[0];
-  if (headerRecord === undefined) throw new CsvParseError('file has no header row');
-
-  return {
-    header: headerRecord.values.map((name) => name.trim().toLowerCase()),
-    rows: records.slice(1).map((record) => ({
-      lineNumber: record.lineNumber,
-      values: record.values,
-    })),
-  };
+  return { records, unterminatedAt: null };
 }
 
 /**

@@ -71,6 +71,14 @@ describe('parseCsv', () => {
     expect(parseCsv('a,b\n1,2').rows[0]?.values).toEqual(['1', '2']);
   });
 
+  it('reads tab- and semicolon-separated files', () => {
+    const tabs = 'Date\tRef\tOut\tIn\n01/08/26\tA\t1,25,000.00\t\n02/08/26\tB\t\t2,50,000.00\n';
+    expect(parseCsv(tabs).rows[0]?.values).toEqual(['01/08/26', 'A', '1,25,000.00', '']);
+    expect(parseCsv('a;b\n1;2\n').rows[0]?.values).toEqual(['1', '2']);
+    // A comma file keeps its commas, whatever its descriptions contain.
+    expect(parseCsv('a,b\n1,x;y;z\n2,"p\tq"\n').rows[0]?.values).toEqual(['1', 'x;y;z']);
+  });
+
   it('rejects an unterminated quoted field', () => {
     expect(() => parseCsv('a\n"never closed\n')).toThrow(CsvParseError);
   });
