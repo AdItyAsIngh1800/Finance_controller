@@ -141,7 +141,7 @@ One row per document per extraction attempt. `fields` holds the model's structur
 | `fields` | `jsonb` | `{ field: { value, confidence } }` |
 | `min_confidence` | `real` | Lowest field confidence in the row |
 | `model_id` | `text` | Which model produced this — required for reproducibility |
-| `error` | `text` null | Populated when `status = failed` |
+| `error` | `text` null | Why it failed, or why its figures need checking by a person |
 | `created_at` | `timestamptz` | |
 
 > `model_id` is stored deliberately. When extraction quality shifts because a provider rotated a model, the only way to know is to have recorded which model produced each row.
@@ -161,7 +161,7 @@ Identical shape; separate tables for query clarity and simpler RLS.
 | `description` | `text` | |
 | `detail` | `jsonb` | Domain-specific payload (see §5) |
 | `origin` | `text` | `csv` \| `extraction` — provenance |
-| `extraction_id` | `uuid` null FK | Set when promoted from a review |
+| `extraction_id` | `uuid` null FK | Set when promoted from a document. Unique, so one document gives at most one record |
 | `created_at` | `timestamptz` | |
 
 Indexes: `(dataset_id, normalized_ref)`, `(dataset_id, amount_minor)`, `(dataset_id, txn_date)` — the three matching access paths.
@@ -210,6 +210,17 @@ Indexes: `(dataset_id, normalized_ref)`, `(dataset_id, amount_minor)`, `(dataset
 | `created_at` | `timestamptz` | |
 
 > `evidence` exists so the Q&A agent has structured figures to quote rather than re-deriving arithmetic. It is the difference between an agent that reports and an agent that computes — and only the former can be trusted.
+
+### 4.8 Write functions
+
+Two writes touch many rows and must never be half-done, so each is one database function and therefore one transaction. Both run as the signed-in user (`security invoker`), so RLS applies as usual; signed-out callers cannot execute either.
+
+| Function | Does |
+|---|---|
+| `replace_csv_side(dataset, side, rows)` | Swaps one side's CSV rows for a new file's. Records promoted from documents are kept |
+| `save_recon_run(dataset, run, matches, exceptions)` | Stores a run with everything it found |
+
+> Reads have the opposite hazard. Supabase returns at most 1,000 rows per request and says nothing when there were more, so any read that can exceed that goes through `fetchAll` or `fetchByIds` (`src/lib/supabase/query.ts`).
 
 ---
 

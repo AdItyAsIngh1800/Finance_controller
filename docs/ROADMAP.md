@@ -134,3 +134,21 @@ Not in scope; recorded so the boundary is a decision rather than an oversight.
 | Multi-currency with FX-rate-at-date | `PRD.md` §6 |
 | Automated grounding assertions in CI | `EVALUATION.md` §7 |
 | Async extraction via job queue | `ARCHITECTURE.md` §9 |
+
+---
+
+## 8. After the Hackathon
+
+Started 17 December 2026. Reckon is being rebuilt for **accountants who reconcile books for many clients**. Current features are made trustworthy before anything new is added, and each phase is agreed before it starts.
+
+| Phase | Name | Status |
+|---|---|---|
+| N1 | Never lose or hide data | 🟡 Code complete and tested locally; migration and deploy pending |
+| N2 | Honest matching — weak matches become suggestions a person confirms | ⚪ Next |
+| N3 | Accept real files — column mapping, date formats, Razorpay preset | ⚪ |
+| N4 | Clients and periods | ⚪ |
+| N5 | Month-end close — notes, sign-off, carry-forward | ⚪ |
+| N6 | Payout matching — one bank deposit to the payments inside it | ⚪ |
+| N7 | Teams | ⚪ |
+
+**Why N2 matters.** The engine can pair unrelated records that share an amount and a date, and can hide a real shortfall by doing so. The "0 false matches" in `EVALUATION.md` §5 is true only of fixtures that never pose that case.

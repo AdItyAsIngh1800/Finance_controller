@@ -25,7 +25,8 @@ npx vitest run src/core/reconcile/engine.test.ts
 npx vitest run -t "reports zero false matches"
 ```
 
-`vitest.config.ts` only collects `src/core/**/*.test.ts`. Tests outside the pure
+`vitest.config.ts` collects `src/core/`, `src/lib/` and `src/ai/`, pure functions
+only. Tests outside the pure
 core are deliberately absent — there are no component or E2E tests.
 
 **`npm run scorecard` is the honest check, not `npm test`.** Green assertions

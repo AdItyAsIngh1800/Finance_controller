@@ -42,6 +42,8 @@ Every requirement below is written to be independently verifiable. `VERIFICATION
 | FR-3.3 | Malformed rows are rejected with a row-numbered reason, not silently dropped | P0 | Upload a deliberately corrupt CSV |
 | FR-3.4 | Monetary values are parsed to integer minor units; no float is retained | P0 | Unit test asserting integer type and exact value |
 | FR-3.5 | Ingestion is idempotent per file — re-uploading does not duplicate records | P1 | Upload the same file twice, compare row counts |
+| FR-3.6 | An upload is stored whole or not at all, and never removes records promoted from documents | P0 | Force a failure partway; confirm the previous rows are intact |
+| FR-3.7 | Every stored row is reconciled, whatever the file size | P0 | Reconcile 1,500 rows per side; compare the run's counts with the file |
 
 ### FR-4 — Stage 1: Document Extraction (AI)
 
@@ -52,10 +54,12 @@ Every requirement below is written to be independently verifiable. `VERIFICATION
 | FR-4.3 | Every extracted field carries a confidence score in `[0,1]` | P0 | Inspect stored extraction row |
 | FR-4.4 | Fields below the confidence threshold (0.85) are marked `needs_review` and **do not** enter the ledger | P0 | Feed a degraded scan; assert it is quarantined |
 | FR-4.5 | A review screen shows the source document beside extracted fields, highlighting low-confidence values | P0 | UI walkthrough |
-| FR-4.6 | An extraction whose fields all clear the threshold is promoted automatically; one with any field below it is promoted only after a human confirms | P0 | Upload a clean document (record appears) and a degraded one (record appears only after confirming) |
+| FR-4.6 | An extraction whose fields all clear the threshold, and add up, is promoted automatically; one with any field below it is promoted only after a human confirms | P0 | Upload a clean document (record appears) and a degraded one (record appears only after confirming) |
 | FR-4.7 | Extraction failure (unreadable file, API error) surfaces a clear error and leaves the ledger untouched | P0 | Upload a non-document file |
 | FR-4.8 | A human can discard an extraction without promoting it, including one that failed to read | P0 | Discard one of each; confirm the queue clears and no record is written |
 | FR-4.9 | Documents are accepted only for domains whose schema can describe them | P0 | Upload a PDF to a bank dataset; must be refused with a reason |
+| FR-4.10 | A document whose gross, fees, refunds, chargebacks and net do not add up goes to review, whatever the model's confidence | P0 | Unit test, plus a legible statement with a wrong net |
+| FR-4.11 | One document produces at most one record | P0 | Confirm the same document twice, and twice at once |
 
 > FR-4.4 is the single most important functional requirement in this document. It is the product's claim about AI trust, expressed as behaviour.
 

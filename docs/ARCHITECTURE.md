@@ -151,8 +151,8 @@ source[] + ledger[]
    CSV  → adapter → NormalizedRecord[] → source_records / ledger_entries
    PDF  → Storage → Gemini (schema + confidence)
                        │
-                       ├─ all fields ≥ 0.85 ──► confirmed ──► promoted to record
-                       └─ any field < 0.85 ───► needs_review ──► HUMAN GATE
+                       ├─ all fields ≥ 0.85, and they add up ──► confirmed ──► promoted to record
+                       └─ otherwise ──────────► needs_review ──► HUMAN GATE
                                                                      │
                                                         confirm/correct ──► promoted
 
