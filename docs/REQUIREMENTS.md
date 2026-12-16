@@ -76,6 +76,13 @@ Every requirement below is written to be independently verifiable. `VERIFICATION
 | FR-5.7 | The engine contains **no** LLM/network call and is deterministic — identical input yields byte-identical output | P0 | Run twice, diff results |
 | FR-5.8 | Matching thresholds are named constants, surfaced read-only in the UI | P1 | Parameters panel visible on dashboard |
 | FR-5.9 | Reconciliation over 1,000 record pairs completes in under 5 seconds | P1 | Timed test run |
+| FR-5.10 | Only records whose references agree are matched automatically; anything weaker is a suggestion and is not counted as reconciled | P0 | Engine test over both domains |
+| FR-5.11 | A person can accept, reject or reopen suggestions, singly or several at once, and every page shows the same totals afterwards | P0 | Answer one, reload each page |
+| FR-5.12 | Rejecting a suggestion lists its records as exceptions immediately | P0 | Reject one, check the queue |
+| FR-5.13 | Answers carry over to later runs while reference, date and amount are unchanged | P0 | Re-upload the same file and re-run; then change one amount |
+| FR-5.14 | A contested group can be paired by hand; pairs that do not add up are refused | P0 | Pair two payments to one smaller entry |
+| FR-5.15 | A saved run keeps the records it compared after newer files are uploaded | P0 | Upload a different file, open the old run |
+| FR-5.16 | Nobody can answer or pair another user's matches | P0 | Attempt both as a second user and signed out; must fail |
 
 ### FR-6 — Results & Exception Queue
 
@@ -129,7 +136,7 @@ Every requirement below is written to be independently verifiable. `VERIFICATION
 | ID | Requirement | Threshold | Verified by |
 |---|---|---|---|
 | NFR-1.1 | Recall on planted exceptions | ≥ 95% | Ground-truth test |
-| NFR-1.2 | False matches on known-clean pairs | **0** | Ground-truth test |
+| NFR-1.2 | Wrong automatic matches | **0** | Ground-truth test |
 | NFR-1.3 | All monetary arithmetic in integer minor units | No float ops on money | Type-level + lint review |
 | NFR-1.4 | Engine output is deterministic | Byte-identical across runs | Repeat-run diff |
 

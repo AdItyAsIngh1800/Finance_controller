@@ -144,11 +144,11 @@ Started 17 December 2026. Reckon is being rebuilt for **accountants who reconcil
 | Phase | Name | Status |
 |---|---|---|
 | N1 | Never lose or hide data | 🟡 Deployed 17 December 2026; click-through on the live site pending |
-| N2 | Honest matching — weak matches become suggestions a person confirms | ⚪ Next |
-| N3 | Accept real files — column mapping, date formats, Razorpay preset | ⚪ |
+| N2 | Honest matching — weak matches become suggestions a person confirms | 🟡 Built and tested locally; not deployed |
+| N3 | Accept real files — column mapping, date formats, Razorpay preset | ⚪ Next |
 | N4 | Clients and periods | ⚪ |
 | N5 | Month-end close — notes, sign-off, carry-forward | ⚪ |
 | N6 | Payout matching — one bank deposit to the payments inside it | ⚪ |
 | N7 | Teams | ⚪ |
 
-**Why N2 matters.** The engine can pair unrelated records that share an amount and a date, and can hide a real shortfall by doing so. The "0 false matches" in `EVALUATION.md` §5 is true only of fixtures that never pose that case.
+**Why N2 mattered.** The engine could pair unrelated records that shared an amount and a date, and hide a real shortfall by doing so. The original "0 false matches" held only because no fixture posed that case; on fixtures that do, the old engine made three per domain (`EVALUATION.md` §5.0).

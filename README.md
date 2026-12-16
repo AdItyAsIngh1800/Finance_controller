@@ -28,11 +28,11 @@ flowchart LR
 
     subgraph S2["Stage 2 · Reconcile"]
         direction TB
-        T1["Tier 1 · exact reference"] --> T2["Tier 2 · amount + date"]
-        T2 --> T3["Tier 3 · fuzzy reference"]
-        T3 --> T4["Tier 4 · combined payments"]
-        T4 --> RES["residue"]
-        RES --> EXC["8 typed exceptions<br/>each with a stated reason"]
+        T1["References agree"] -->|"amounts agree"| AUTO["Matched automatically"]
+        T1 -->|"amounts differ"| EXC["8 typed exceptions<br/>each with a stated reason"]
+        T2["Only look alike<br/>amount, date, similar reference"] --> SUG["Suggested<br/>a person confirms"]
+        T2 -->|"several could fit"| EXC
+        SUG -->|"rejected"| EXC
     end
 
     subgraph S3["Stage 3 · Explain"]
@@ -71,12 +71,12 @@ Ask it *"what will next month's payout be?"* and it declines. That refusal is a 
 
 Most projects cannot answer this. This one can, with a number.
 
-The synthetic data generator **plants** discrepancies and records exactly what it planted, so engine output is scored against known ground truth rather than eyeballed — per-exception-type precision and recall, plus a false-match count. Results render live at `/evaluation`.
+The synthetic data generator **plants** discrepancies and records exactly what it planted, so engine output is scored against known ground truth rather than eyeballed — per-exception-type precision and recall, plus a count of wrong automatic matches. Results render live at `/evaluation`.
 
 | Metric | Target | Why |
 |---|---|---|
 | Recall on planted exceptions | ≥ 95% | Missing a discrepancy defeats the purpose |
-| **False matches** | **0** | A false exception costs a human 30 seconds. A false match silently hides a real problem — the failure this product exists to prevent. |
+| **Wrong automatic matches** | **0** | A false exception costs a human 30 seconds. A false match silently hides a real problem — the failure this product exists to prevent. |
 
 The honest caveat, stated up front: **this system has never seen a real bank statement.** Those figures validate the engine's logic, not its assumptions about real-world mess. Full limitations in [`docs/EVALUATION.md`](docs/EVALUATION.md) §6 and on the `/evaluation` page itself.
 
@@ -86,7 +86,9 @@ The honest caveat, stated up front: **this system has never seen a real bank sta
 
 - Google or email sign-in, with per-user isolation enforced by **database-level Row-Level Security**, not just a login screen
 - CSV ingestion for both domains, plus PDF/image extraction for settlement statements — with confidence gating and a human review queue
-- Deterministic tiered matching — exact reference → amount+date → fuzzy reference → bounded partial-payment sets
+- Deterministic matching: records whose references agree match automatically; anything weaker is suggested for a person to accept or reject, one at a time or in bulk
+- Answers are remembered on the next run, for as long as the records they were about do not change
+- Groups with more than one possible answer are never guessed; they are paired by hand
 - Fixed, published exception taxonomy; every finding carries a plain-English reason and the numbers behind it
 - Two domains — **settlement** (processor payouts, primary) and **bank** (statement vs GL) — against one shared engine
 - Grounded Q&A with a visible function-call trace
@@ -181,7 +183,7 @@ npm run typecheck          # tsc --noEmit
 npm run build              # production build
 
 npm run generate:fixtures  # regenerate synthetic data + ground-truth manifests
-npm run scorecard          # per-type precision/recall and false matches
+npm run scorecard          # per-type precision/recall and wrong automatic matches
 npm run render:documents   # render test statements + a degraded scan
 npm run extraction:report  # extraction accuracy and confidence calibration
 npm run grounding:report   # adversarial grounding check on the Q&A agent
@@ -198,11 +200,11 @@ planted" — the reports print the underlying counts.
 1. **Sign in** — with Google, or with an email and password.
 2. **Click "Load a demo dataset"** — 250 record pairs with known discrepancies planted, seeded and reconciled in one action, so the walkthrough starts at results rather than an upload dialog.
 3. **Show the review queue** — a degraded scan with two sub-threshold fields, blocked from the ledger. *This is where the product refuses to trust the model.*
-4. **Run reconciliation** — match rate, tier breakdown, visible matching parameters.
+4. **Run reconciliation** — match rate, what is waiting for you, visible matching parameters. Accept a suggestion and the figures move.
 5. **Open a `FEE_VARIANCE` exception** — both sides side by side, differing line marked.
 6. **Ask "why was the payout for ORD-4471 short by ₹412?"** — traced answer, function calls shown.
 7. **Ask "what will next month's payout be?"** — it declines. *This is the grounding working.*
-8. **Open `/evaluation`** — precision, recall, zero false matches, and the limitations stated in-product.
+8. **Open `/evaluation`** — precision, recall, zero wrong automatic matches, and the limitations stated in-product.
 
 Prefer your own files over the seeded dataset? [`demo-data/`](demo-data/) has 9
 hand-built CSV pairs — one per matching tier and exception type, plus a

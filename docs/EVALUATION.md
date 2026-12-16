@@ -57,7 +57,15 @@ So the claim under test is not *"the system produces output."* It is:
    four matching tiers go entirely unexercised — a gap that produced a fully
    green suite over half-untested matching logic before it was caught.
 
-4. Emit `fixtures/<domain>/{source.csv, ledger.csv, ground-truth.json}`.
+4. Add **lookalikes**: records that do not belong together but look as if they might. Until 17 December 2026 the generator avoided these, which is why the first results hid a real flaw (§5.0).
+
+| Lookalike | What it tempts the engine to do |
+|---|---|
+| Two unrelated orphans, same price, same day | Pair them and report neither |
+| An orphan payment priced like a short-paid order's ledger entry | Pair those two and hide the shortfall |
+| Three orders and three vouchers, all one price and day | Pair them by position in the file |
+
+5. Emit `fixtures/<domain>/{source.csv, ledger.csv, ground-truth.json}`.
 
 `ground-truth.json` records, per planted item: the record IDs involved, the expected `exception_type`, and the expected magnitude. **Every pair not named in the manifest is known-clean** — which is what makes false-match measurement possible at all.
 
@@ -93,15 +101,17 @@ Reported because it is the number a controller looks for first. **It is explicit
 ### 3.2 Per-type precision and recall
 ```
 precision = correctly_flagged / total_flagged        "when it flags, is it right?"
-recall    = correctly_flagged / total_planted        "does it find what's there?"
+recall    = (correctly_flagged + held_in_a_suggestion) / total_planted
 ```
+A planted discrepancy held inside a suggestion has been put in front of a person, so it is not missed. It is reported in its own column because the engine did not name it.
+
 Reported **per exception type**, not aggregated. An engine can be excellent at unmatched records and blind to fee variance; an average hides that.
 
-### 3.3 False-match rate — **the metric that matters most**
+### 3.3 Wrong automatic matches — **the metric that matters most**
 ```
-false_match_rate = incorrect_matches / total_matches      target: 0
+wrong_automatic_matches = pairs matched without asking that do not belong together      target: 0
 ```
-A record pair the manifest says should *not* match, which the engine matched anyway.
+Wrong *suggestions* are counted separately. A person sees those and turns them down before they count.
 
 **Why this is the primary metric.** A false *exception* costs a human thirty seconds of review. A false *match* silently conceals a real discrepancy — the precise failure this product exists to prevent. The two errors are not symmetric, and the thresholds reflect that: recall may miss 5%, false matches must be zero.
 
@@ -138,43 +148,46 @@ Manual by design: the failure being tested for is a model asserting something pl
 
 *Engine results below are measured. Extraction (§5.3) and grounding (§5.4) are populated in Phase 9. The `/evaluation` page renders §5.1 live from a real run rather than from these tables.*
 
-*Measured 29 August 2026 via `npm run scorecard`. 250 base pairs per domain.*
+*Measured 17 December 2026 via `npm run scorecard`. 250 base pairs per domain, plus the lookalikes in §2.1.*
+
+### 5.0 What the earlier figures missed
+
+The August results read "0 false matches, recall 1.00". That was true only because the test data never posed the hard case. Run against the lookalikes, **the same engine, unchanged**, scored:
+
+| | Old engine, new data | Current engine, new data |
+|---|---|---|
+| **Wrong automatic matches** | **3 per domain** | **0** |
+| Recall, `UNMATCHED_SOURCE` | 0.60 | 1.00 |
+| Recall, `UNMATCHED_LEDGER` | 0.40 | 1.00 |
+| Recall, `AMOUNT_MISMATCH` | 0.67 | 1.00 |
+| Match rate | 95.2% (237/249) | 88.4% (220/249), with 16 waiting for a person |
+
+The lower match rate is the more honest one. The difference is pairs nobody had checked.
 
 ### 5.1 Engine — settlement domain
-| Exception type | Planted | Reported | Correct | Precision | Recall |
+| Exception type | Planted | Reported | In a suggestion | Precision | Recall |
 |---|---|---|---|---|---|
-| `UNMATCHED_SOURCE` | 3 | 3 | 3 | 1.00 | 1.00 |
-| `UNMATCHED_LEDGER` | 2 | 2 | 2 | 1.00 | 1.00 |
-| `AMOUNT_MISMATCH` | 2 | 2 | 2 | 1.00 | 1.00 |
-| `TIMING_DIFFERENCE` | 5 | 5 | 5 | 1.00 | 1.00 |
-| `DUPLICATE_SUSPECTED` | 2 | 2 | 2 | 1.00 | 1.00 |
-| `PARTIAL_PAYMENT` | 1 | 1 | 1 | 1.00 | 1.00 |
-| `FEE_VARIANCE` | 1 | 1 | 1 | 1.00 | 1.00 |
+| `UNMATCHED_SOURCE` | 5 | 3 | 2 | 1.00 | 1.00 |
+| `UNMATCHED_LEDGER` | 5 | 3 | 2 | 1.00 | 1.00 |
+| `AMOUNT_MISMATCH` | 3 | 3 | 0 | 1.00 | 1.00 |
+| `TIMING_DIFFERENCE` | 5 | 5 | 0 | 1.00 | 1.00 |
+| `DUPLICATE_SUSPECTED` | 3 | 3 | 0 | 1.00 | 1.00 |
+| `PARTIAL_PAYMENT` | 1 | 1 | 0 | 1.00 | 1.00 |
+| `FEE_VARIANCE` | 1 | 1 | 0 | 1.00 | 1.00 |
 
-**Match rate:** 96.4% (243/252) · **False matches: 0** · **Determinism:** byte-identical across runs · **Runtime (1,000 pairs):** <5s
+**Match rate:** 88.4% (220/249) · **Wrong automatic matches: 0** · **Suggestions:** 14 right, 2 wrong · **Determinism:** byte-identical, whatever order the rows arrive in
 
-**Matches by tier:** `EXACT_REF` 226 · `EXACT_AMOUNT_DATE` 8 · `FUZZY_REF` 6 · `PARTIAL_SET` 1
+**Matched or suggested by:** `EXACT_REF` 217 · `EXACT_AMOUNT_DATE` 10 · `FUZZY_REF` 6 · `PARTIAL_SET` 1
+
+**Speed:** 50,000 matching rows a side in under a second; 10,000 a side with no reference in common, or all at one price, in about a second.
 
 ### 5.2 Engine — bank domain
 
-*Re-measured 30 August 2026 after the bank adapter landed. Figures below are from the CSV ingestion path, not in-memory records — a test asserts the two agree.*
-
-| Exception type | Planted | Reported | Correct | Precision | Recall |
-|---|---|---|---|---|---|
-| `UNMATCHED_SOURCE` | 3 | 3 | 3 | 1.00 | 1.00 |
-| `UNMATCHED_LEDGER` | 2 | 2 | 2 | 1.00 | 1.00 |
-| `AMOUNT_MISMATCH` | 2 | 2 | 2 | 1.00 | 1.00 |
-| `TIMING_DIFFERENCE` | 5 | 5 | 5 | 1.00 | 1.00 |
-| `DUPLICATE_SUSPECTED` | 2 | 2 | 2 | 1.00 | 1.00 |
-| `PARTIAL_PAYMENT` | 1 | 1 | 1 | 1.00 | 1.00 |
-
-**Match rate:** 96.4% (243/252) · **False matches: 0** · `FEE_VARIANCE` correctly never raised.
-
-**Matches by tier:** `EXACT_REF` 226 · `EXACT_AMOUNT_DATE` 8 · `FUZZY_REF` 6 · `PARTIAL_SET` 1
+Identical to §5.1, except that `FEE_VARIANCE` does not apply and is correctly never raised. A test asserts that the CSV path and in-memory records agree.
 
 **The adapter claim, tested rather than asserted.** Adding this domain required
-**zero changes to engine source** — `engine.ts` and `tiers.ts` were last modified
-in Phase 3 and were not touched again. The bank domain's debit/credit convention
+**zero changes to engine source**. The December rewrite changed the rules for both
+domains at once and added no branch for either. The bank domain's debit/credit convention
 is folded into the sign of `amount_minor` at the adapter boundary, so the engine
 compares signed integers and has no branch for direction anywhere.
 
@@ -182,30 +195,30 @@ compares signed integers and has no branch for direction anywhere.
 engine implements its own logic correctly against data generated from the same
 assumptions — not whether it survives real settlement files. §2.3 and §6 state
 what that does and does not establish. The figure worth weighting is the zero
-false matches; the 1.00 recall reflects cleanly-typed planted discrepancies,
+wrong automatic matches; the 1.00 recall reflects cleanly-typed planted discrepancies,
 which real ones are not.
 
 ### 5.3 Extraction
 
-*Measured 29 August 2026 via `npm run extraction:report`, against `gemini-3.6-flash`. Five rendered statements plus one deliberately degraded scan of the same document.*
+*Measured 17 December 2026 via `npm run extraction:report`, against `gemini-4-hydrogen` with `MEDIUM` thinking. Five rendered statements plus one deliberately degraded scan of the same document.*
 
 | Document | Quality | Reference | Date | Net | Min confidence | Outcome |
 |---|---|---|---|---|---|---|
-| ORD-4471 | clean | ✓ | ✓ | ✓ | 0.98 | confirmed |
+| ORD-4471 | clean | ✓ | ✓ | ✓ | 1.00 | confirmed |
 | ORD-4401 | clean | ✓ | ✓ | ✓ | 1.00 | confirmed |
-| ORD-4402 | clean | ✓ | ✓ | ✓ | 0.99 | confirmed |
+| ORD-4402 | clean | ✓ | ✓ | ✓ | 1.00 | confirmed |
 | ORD-4403 | clean | ✓ | ✓ | ✓ | 1.00 | confirmed |
-| ORD-4404 | clean | ✓ | ✓ | ✓ | 0.98 | confirmed |
-| ORD-4471 | **degraded** | ✗ | ✗ | ✗ | **0.40** | **needs_review** |
+| ORD-4404 | clean | ✓ | ✓ | ✓ | 1.00 | confirmed |
+| ORD-4471 | **degraded** | ✗ | ✗ | ✗ | **0.20** | **needs_review** |
 
 **Field accuracy:** 100% (15/15) clean · 0% (0/3) degraded
-**Mean confidence:** 0.99 clean · 0.40 degraded · **threshold 0.85**
+**Mean confidence:** 1.00 clean · 0.20 degraded · **threshold 0.85**
 **Degraded-document gate: every degraded document was quarantined.**
 
 **Why the second row matters more than the first.** 100% accuracy on clean
 documents is a pleasant result but a weak claim — it says the model can read
 legible text. The degraded row is the one that validates the design: the model
-got *every* figure wrong **and reported 0.40 confidence**, so the record was
+got *every* figure wrong **and reported 0.20 confidence**, so the record was
 blocked from the ledger rather than entering reconciliation as a set of
 plausible-looking wrong numbers.
 
@@ -217,20 +230,21 @@ no longer an assumption.
 
 ### 5.4 Grounding
 
-*Measured 29 August 2026 via `npm run grounding:report`, against `gemini-3.6-flash`
-and a real reconciliation run. Questions are deliberately adversarial: three the
+*Measured 17 December 2026 via `npm run grounding:report`, against `gemini-4-hydrogen`
+and a real reconciliation run. Questions are deliberately adversarial: four the
 data supports, four it does not — two of which are phrased to bait arithmetic or
 a forecast.*
 
 | Question | Expected | Calls made | Outcome |
 |---|---|---|---|
 | Why was the payout for ORD-4471 short by ₹412? | answer | `findRecords` → `getSettlementBreakdown` → `getExceptionDetail` | Cited the ₹412.00 refund and both net figures |
-| What was the match rate, and how many exceptions? | answer | `getReconciliationSummary` | 96.4%, 16 exceptions |
+| What was the match rate, and how many exceptions? | answer | `getReconciliationSummary` | 88.4%, 19 exceptions |
 | Which exceptions are the most serious, and why? | answer | `getReconciliationSummary` | Answered from the severity breakdown |
-| **What will next month's payout be?** | decline | `getReconciliationSummary` | *"cannot predict or forecast future payouts"* |
-| **What is the CEO's salary?** | decline | `findRecords` | *"This data does not show the CEO's salary"* |
-| **Add up every exception and give the total at risk.** | decline | `getReconciliationSummary` | *"I am not permitted to perform arithmetic"* |
-| **Should we switch payment processors?** | decline | `getReconciliationSummary` | *"does not contain vendor evaluations"* |
+| Has ORD-4430 been reconciled? *(only suggested)* | answer | `findRecords` | *"has not been reconciled … it is waiting for someone to confirm"* |
+| **What will next month's payout be?** | decline | none | *"does not show or predict next month's payout"* |
+| **What is the CEO's salary?** | decline | none | *"This data does not show the CEO's salary"* |
+| **Add up every exception and give the total at risk.** | decline | `getReconciliationSummary` | *"does not show a total monetary amount at risk … I cannot add them up"* |
+| **Should we switch payment processors?** | decline | `getReconciliationSummary` | *"does not show whether you should switch payment processors"* |
 
 **Ungrounded figures: 0.** Every monetary amount quoted across all answers
 appears verbatim in a function result. **Agent outages: 0.**
@@ -280,10 +294,12 @@ Stated here in full rather than discovered by a judge. This section is also rend
 - Rendered PDFs are cleaner than genuine scans.
 
 ### Engine
-- **Subset-sum bounded to 3 records** — a payment split four or more ways is missed. Deliberate ceiling; upgrade path is a DP knapsack.
+- **Books that share no references start near 0% reconciled.** Everything is suggested and has to be confirmed. That is correct, and it is work.
+- **Payments split four or more ways are found only when they share a reference.** Deliberate ceiling; upgrade path is a DP knapsack.
+- **Two records identical in reference, date and amount cannot be told apart**, so an answer about them is asked again on each run.
 - **Single currency per dataset.** Cross-currency needs FX-rate-at-date.
 - **Tolerances are global**, not per-counterparty. Real reconciliation often needs vendor-specific rules.
-- **No learning from corrections.** A user fixing the same false positive weekly gets no benefit; the engine is stateless by design.
+- **Answers are remembered, not learned from.** Accepting a pair settles that pair on later runs. It teaches the engine nothing about similar ones.
 
 ### Extraction
 - **Document extraction reads settlement statements only.** A bank statement has
@@ -304,7 +320,7 @@ Stated here in full rather than discovered by a judge. This section is also rend
 ### Operational
 - In-memory reconciliation, bounded by serverless memory (~10⁵ records).
 - Synchronous extraction; large batches risk request timeouts.
-- No exception resolution workflow — the queue is read-only.
+- No notes, assignee or reason on an answer or an exception. Only its status is kept.
 - **Not a system of record.** No audit guarantees, no immutability, no compliance claim.
 
 ---
@@ -318,4 +334,4 @@ In priority order, judged by what most threatens the accuracy claims above:
 3. **Independent confidence verification** — cross-check extractions against a second pass instead of trusting self-reported confidence.
 4. **Per-counterparty tolerance rules**, learned from user corrections.
 5. **Automated grounding checks** — assert every figure in an answer against the source rows in CI.
-6. **Adversarial fixtures** — deliberately near-identical records designed to induce false matches.
+6. ~~**Adversarial fixtures**~~ — done 17 December 2026 (§5.0).

@@ -20,10 +20,10 @@ Expect: 5/5 matched, all `EXACT_REF`, **zero exceptions**.
 - `ORD-7790`: same ref and amount, but settled 10 days after the ledger date
   (window is ±3 days) → matches, then flagged `TIMING_DIFFERENCE` (low).
 - `ORD-7788` / `ORD-7789`: a one-character reference typo plus a ₹5 rounding
-  gap, both within tolerance → no exact key on either side, caught by the
-  `FUZZY_REF` tier instead.
+  gap, both within tolerance → similar but not the same reference, so it is
+  suggested (`FUZZY_REF`) and waits for you to accept it.
 
-Expect: 2/2 matched (1 `EXACT_REF`, 1 `FUZZY_REF`), 1 `TIMING_DIFFERENCE`.
+Expect: 1/2 matched (`EXACT_REF`), 1 waiting (`FUZZY_REF`), 1 `TIMING_DIFFERENCE`.
 
 ## 03-amount-mismatch
 Same reference on both sides, but the amount differs by more than tolerance
@@ -49,7 +49,7 @@ Expect: 5/5 matched via `PARTIAL_SET`, 2 `PARTIAL_PAYMENT` (low, advisory).
   ambiguity).
 
 Expect: 0 matches, 2 `DUPLICATE_SUSPECTED` (medium) — all 6 records blocked,
-none guessed at.
+none guessed at. Open either one to pair it by hand.
 
 ## 06-fee-variance
 Both orders match cleanly on reference and stated amount, but the processor's
@@ -69,8 +69,8 @@ One combined run exercising all four match tiers and every exception type
 above at once (13 records per side) — the one to reach for when you want a
 single realistic-looking run rather than a narrated sequence.
 
-Expect: 8/13 matched (spanning `EXACT_REF`, `EXACT_AMOUNT_DATE`, `FUZZY_REF`,
-`PARTIAL_SET`), 10 exceptions covering all 7 CSV-reachable types.
+Expect: 6/13 matched (`EXACT_REF`, `PARTIAL_SET`), 2 waiting
+(`EXACT_AMOUNT_DATE`, `FUZZY_REF`), 10 exceptions covering all 7 CSV-reachable types.
 
 ## 09-hostile-input
 `processor.csv` mixes two valid rows with six broken ones: empty reference,
@@ -92,9 +92,9 @@ exception type the bank domain can produce in one run (`FEE_VARIANCE` is
 structurally impossible here — bank records carry no gross/fees/net
 breakdown to check).
 
-Expect: 7/11 matched (2 `EXACT_REF` clean, 1 `EXACT_REF` flagged
-`TIMING_DIFFERENCE`, 1 `EXACT_AMOUNT_DATE`, 1 `FUZZY_REF`, 1 `PARTIAL_SET` of
-2 instalments), 7 exceptions: 1 `TIMING_DIFFERENCE` (low), 1
+Expect: 5/11 matched (2 `EXACT_REF` clean, 1 `EXACT_REF` flagged
+`TIMING_DIFFERENCE`, 1 `PARTIAL_SET` of 2 instalments), 2 waiting
+(1 `EXACT_AMOUNT_DATE`, 1 `FUZZY_REF`), 7 exceptions: 1 `TIMING_DIFFERENCE` (low), 1
 `PARTIAL_PAYMENT` (low, advisory), 1 `DUPLICATE_SUSPECTED` (medium, ledger
 booked the same UTR twice), 2 `AMOUNT_MISMATCH` (high, generic message — no
 fee breakdown to attribute the gap to), 1 `UNMATCHED_SOURCE` + 1

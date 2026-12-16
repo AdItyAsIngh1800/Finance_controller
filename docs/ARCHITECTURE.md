@@ -116,31 +116,41 @@ Adapters own everything domain-specific:
 
 ## 4. The Reconciliation Engine
 
-Tiered matching. Each tier sees only what previous tiers left unmatched, and **every match records the tier that claimed it** — which is what lets Stage 3 explain how a match was made.
+**Only agreeing references match automatically.** Anything weaker is a *suggestion*: both records are shown to a person, and it does not count as reconciled until they accept it. Two unrelated sales can share a price and a day, and consecutive order numbers look almost identical, so weaker evidence can raise a question but not answer it.
+
+Each step sees only what earlier steps left, and **every match records the tier that claimed it**, which is what lets Stage 3 explain how a match was made.
 
 ```
 source[] + ledger[]
       │
-      ├─ Tier 1  EXACT_REF          normalized ref equal AND amount equal
-      ├─ Tier 2  EXACT_AMOUNT_DATE  amount equal, |Δdate| ≤ window
-      ├─ Tier 3  FUZZY_REF          similarity ≥ 0.85, amount within tolerance
-      ├─ Tier 4  PARTIAL_SET        bounded subset-sum (≤3 records)
+      ├─ 1  same reference, same amount, one each side     auto       EXACT_REF
+      ├─ 2  accepted or paired by a person before          accepted   (tier it had)
+      ├─ 3  same reference and amount, several copies      group
+      ├─ 4  instalments of one reference that add up       auto       PARTIAL_SET
+      ├─ 5  same reference, within rounding (₹1)           suggested  FUZZY_REF
+      ├─ 6  same reference, further apart                  AMOUNT_MISMATCH
+      ├─ 7  same amount, dates within the window           suggested  EXACT_AMOUNT_DATE
+      ├─ 8  similar reference, close amount and date       suggested  FUZZY_REF
+      ├─ 9  2–3 nearby payments that add up                suggested  PARTIAL_SET
+      ├─ 10 nothing fits                                   UNMATCHED_*
       │
-      ├─ settlement only: net = gross − fees − refunds − chargebacks
-      │
-      └─ residue ─► exceptions (typed, with a plain-English stated reason)
+      └─ settlement only: net = gross − fees − refunds − chargebacks
 ```
 
-**Ordering is deliberate: strongest evidence first.** A record claimed by Tier 1 is never reconsidered by fuzzy matching, so a high-confidence match can never be displaced by a speculative one.
+**Ordering is deliberate: strongest evidence first.** Step 6 runs before any weaker evidence is tried. If it ran last, an unrelated payment that happened to cost the same could take the ledger entry and hide the missing money.
+
+**Answers are remembered.** A person's accept, reject or hand-made pair is passed back into the engine on the next run as plain input (`ReconInput.decisions`), so the engine stays a pure function. Records are recognised by reference, date and amount rather than by id, because uploading a file again gives every row a new id. Change any of the three and the question is asked again.
 
 **Design commitments:**
 
 - **Integer minor units throughout.** No float touches money. Percentage tolerances are computed in integer space and rounded explicitly at the comparison point.
 - **Thresholds are named constants** in `config.ts`, snapshotted into `recon_runs.params`, and surfaced read-only in the UI. A tolerance a user cannot see is a magic number they cannot trust.
-- **Ambiguity becomes an exception, never a guess.** Two viable counterparts produce `DUPLICATE_SUSPECTED` rather than a coin flip. The engine's job is to be right or to say it does not know.
-- **Subset-sum is bounded at 3 elements** — a deliberate ceiling, commented as such, upgradeable to a DP knapsack if real data demands it.
+- **Ambiguity becomes an exception, never a guess.** Records that could belong together in more than one way are reported once, as a whole group, under `DUPLICATE_SUSPECTED`. A person pairs them by hand.
+- **Every suggestion carries what to say if it is rejected.** The engine writes those findings in advance, so rejecting one lists its records at once and they cannot drop out of sight.
+- **Input order never matters.** Records are sorted by content on entry.
+- **Subset-sum is bounded at 3 elements** when payments share no reference — a deliberate ceiling, commented as such, upgradeable to a DP knapsack if real data demands it. Instalments that do share one are not searched for, so any number of them match.
 
-**Asymmetric error handling.** A false *exception* costs a human thirty seconds. A false *match* silently conceals a real discrepancy — the exact failure this product exists to prevent. The engine is tuned to prefer the former, and `NFR-1.2` sets false matches at zero while `NFR-1.1` allows 5% recall slack.
+**Asymmetric error handling.** A false *exception* costs a human thirty seconds. A false *match* silently conceals a real discrepancy — the exact failure this product exists to prevent. The engine is tuned to prefer the former, and `NFR-1.2` sets wrong automatic matches at zero while `NFR-1.1` allows 5% recall slack.
 
 ---
 

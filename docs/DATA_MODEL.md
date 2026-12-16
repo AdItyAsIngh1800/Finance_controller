@@ -40,7 +40,9 @@ auth.users (Supabase managed)
 - **source_records** (external truth) and **ledger_entries** (internal truth) are the two sides. Both use the normalized shape.
 - A **recon_run** is one execution of the engine, producing **matches** and **exceptions**.
 
-Runs are immutable and append-only: re-running creates a new `recon_run` rather than mutating the last. This makes results reproducible and lets the evaluation page compare runs.
+Runs are append-only: re-running creates a new `recon_run` rather than changing the last. A run's **findings** never change once saved. Its **totals** do, because they follow the reviewer's answers: accepting a suggestion raises that run's match rate. Every answer and the recount it causes are one transaction.
+
+A run also keeps the **records** it compared. Uploading a newer file marks the old rows `superseded_at` if a run used them, and deletes them if none did. Any read of "the current records" must filter `superseded_at is null`, or replaced rows are counted twice.
 
 ---
 
@@ -66,7 +68,16 @@ Ordered by descending confidence. The tier that claims a match is persisted, and
 | `EXACT_REF` | Normalized reference equal **and** amount equal |
 | `EXACT_AMOUNT_DATE` | Amount equal, date within window |
 | `FUZZY_REF` | Reference similarity ≥ threshold, amount within tolerance |
-| `PARTIAL_SET` | Bounded subset of source records sums to one ledger entry |
+| `PARTIAL_SET` | Instalments of one reference, or a bounded subset of nearby records, sum to one ledger entry |
+| `MANUAL` | A person paired them by hand |
+
+### 3.3a `match_status`
+| Value | Meaning | Counts as reconciled |
+|---|---|---|
+| `auto` | The references agree; nobody was asked | yes |
+| `suggested` | Weaker evidence, waiting for a person | no |
+| `accepted` | A person confirmed or made the pair | yes |
+| `rejected` | A person said no | no |
 
 ### 3.4 `exception_type` — **the frozen taxonomy**
 
@@ -174,7 +185,9 @@ Indexes: `(dataset_id, normalized_ref)`, `(dataset_id, amount_minor)`, `(dataset
 | `dataset_id` | `uuid` FK | |
 | `params` | `jsonb` | Snapshot of thresholds used — runs stay reproducible even if config changes |
 | `source_count` / `ledger_count` | `integer` | |
-| `matched_count` / `exception_count` | `integer` | |
+| `matched_count` | `integer` | Source records in `auto` and `accepted` matches |
+| `suggested_count` | `integer` | Source records waiting for an answer |
+| `exception_count` | `integer` | Active exceptions only |
 | `match_rate` | `real` | Denormalized headline figure |
 | `duration_ms` | `integer` | |
 | `created_at` | `timestamptz` | |
@@ -193,6 +206,9 @@ Indexes: `(dataset_id, normalized_ref)`, `(dataset_id, amount_minor)`, `(dataset
 | `amount_delta_minor` | `bigint` | Signed; `0` for exact |
 | `day_delta` | `integer` | Signed day difference |
 | `rationale` | `text` | Plain-English, engine-generated |
+| `status` | `match_status` | See §3.3a |
+| `source_keys` / `ledger_keys` | `text[]` | `reference\|date\|amount` of each record, so an answer survives a re-upload |
+| `decided_at` | `timestamptz` null | When a person answered *on this run*. Null where the answer was carried over, so the latest answer is always the latest `decided_at` |
 
 ### 4.7 `exceptions`
 | Column | Type | Notes |
@@ -207,18 +223,25 @@ Indexes: `(dataset_id, normalized_ref)`, `(dataset_id, amount_minor)`, `(dataset
 | `stated_reason` | `text` | **Plain English, not a code** |
 | `evidence` | `jsonb` | Numbers behind the reason — what the agent cites |
 | `suggested_action` | `text` null | |
+| `status` | `exception_status` | `flagged` \| `reviewing` \| `resolved` |
+| `record_key` / `status_set_at` | `text` / `timestamptz` null | Carry a status over to the next run, as for `matches` |
+| `match_id` | `uuid` FK null | Set on a finding that applies only if this suggestion is rejected |
+| `active` | `boolean` | Whether the finding currently stands. **Every read must filter on it** |
 | `created_at` | `timestamptz` | |
 
 > `evidence` exists so the Q&A agent has structured figures to quote rather than re-deriving arithmetic. It is the difference between an agent that reports and an agent that computes — and only the former can be trusted.
 
 ### 4.8 Write functions
 
-Two writes touch many rows and must never be half-done, so each is one database function and therefore one transaction. Both run as the signed-in user (`security invoker`), so RLS applies as usual; signed-out callers cannot execute either.
+These writes touch many rows and must never be half-done, so each is one database function and therefore one transaction. All run as the signed-in user (`security invoker`), so RLS applies as usual; signed-out callers cannot execute any of them.
 
 | Function | Does |
 |---|---|
-| `replace_csv_side(dataset, side, rows)` | Swaps one side's CSV rows for a new file's. Records promoted from documents are kept |
+| `replace_csv_side(dataset, side, rows)` | Swaps one side's CSV rows for a new file's. Rows a run has used are kept as superseded; records promoted from documents are untouched |
 | `save_recon_run(dataset, run, matches, exceptions)` | Stores a run with everything it found |
+| `decide_matches(matches, status)` | Accepts, rejects or reopens one suggestion or many, all or none. Never touches `auto` |
+| `pair_records(exception, pairs)` | Saves hand-made pairs from a contested group. Refuses records outside the group or already matched |
+| `refresh_run_totals(run)` | Recounts a run from its rows. Called by the two above |
 
 > Reads have the opposite hazard. Supabase returns at most 1,000 rows per request and says nothing when there were more, so any read that can exceed that goes through `fetchAll` or `fetchByIds` (`src/lib/supabase/query.ts`).
 

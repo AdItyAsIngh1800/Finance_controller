@@ -14,7 +14,7 @@ npm test                  # vitest run — must pass before commit
 npm run test:watch        # vitest in watch mode
 npm run lint              # eslint
 npm run generate:fixtures # regenerate synthetic data + ground-truth manifests
-npm run scorecard         # print per-type precision/recall and false matches
+npm run scorecard         # print per-type precision/recall, wrong automatic matches, suggestions
 supabase db push          # apply migrations in supabase/migrations/
 ```
 
@@ -117,24 +117,32 @@ Two independent classifications hang off it, both in `taxonomy.ts`:
 
 ### Matching is tiered, mutually unique, and asymmetric about error
 
-Tiers run strongest-evidence-first (`EXACT_REF` → `EXACT_AMOUNT_DATE` →
-`FUZZY_REF` → `PARTIAL_SET`), each seeing only the previous tier's residue, so a
-speculative match can never displace a confident one. Every match records its
-tier — that is what lets Stage 3 explain *how* records were paired.
+**Only agreeing references match automatically.** Anything weaker (same amount
+and date, similar reference, payments that add up) gets the status `suggested`
+and is not counted as reconciled until a person accepts it. Do not let weaker
+evidence produce an `auto` match, however strong it looks: the old engine did,
+and made three wrong matches per domain (`docs/EVALUATION.md` §5.0).
+
+Steps run strongest-evidence-first, each seeing only the previous one's residue,
+so a speculative match can never displace a confident one. The order is in
+`docs/ARCHITECTURE.md` §4. Every match records its tier — that is what lets
+Stage 3 explain *how* records were paired. `MANUAL` is a person's own pairing.
+
+Earlier answers come in as `ReconInput.decisions`, keyed on reference, date and
+amount, because a re-upload gives every row a new id.
 
 **A pairing is accepted only when each record is the other's sole candidate.**
-Contested groups become `DUPLICATE_SUSPECTED`. There is no tie-breaking anywhere
-in the engine, which is both why it is deterministic and why false matches are
-zero rather than merely low.
+Contested groups become one `DUPLICATE_SUSPECTED` each, reported whole. There is no tie-breaking anywhere
+in the engine, which is why it is deterministic.
 
-**After the tiers, before declaring anything unmatched**, residue analysis pairs
-up records whose references agree but whose amounts do not, and reports
-`AMOUNT_MISMATCH`. Without that step they would surface as two unrelated orphans,
-losing the information that makes them actionable.
+**Records whose references agree but whose amounts do not become
+`AMOUNT_MISMATCH` before any weaker evidence is tried.** Later, and an unrelated
+payment of the same price could take the ledger entry and hide the gap.
 
 **A false match and a false exception are not equally bad.** A false exception
 costs a reviewer 30 seconds; a false match silently hides the discrepancy the
-product exists to catch. Targets are ≥95% recall but **zero** false matches.
+product exists to catch. Targets are ≥95% recall but **zero** wrong automatic
+matches.
 
 ### Fixtures must exercise every tier
 
@@ -176,7 +184,14 @@ policy.** With empty tables a read test proves nothing; an anonymous `INSERT`
 returning `42501` proves `with check` works.
 
 Reconciliation runs are append-only and snapshot their thresholds into
-`recon_runs.params`, so results stay explicable after defaults are retuned.
+`recon_runs.params`, so results stay explicable after defaults are retuned. A
+run's findings are frozen; its totals follow the reviewer's answers and are only
+ever written by `refresh_run_totals`.
+
+Two filters that are easy to forget, and wrong figures if you do:
+- `exceptions.active = true` — findings held back until a suggestion is rejected.
+- `superseded_at is null` on `source_records` / `ledger_entries` for "current"
+  rows — replaced rows are kept for the runs that used them.
 
 ### Supabase operational notes
 

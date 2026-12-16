@@ -65,7 +65,7 @@ The buildathon grades on: a real problem, something that actually runs, judgment
 | # | Criterion | Measure |
 |---|---|---|
 | SC-1 | It runs, deployed, end to end | A stranger can sign in on the production URL and complete the §4 flow without assistance |
-| SC-2 | Matching is accurate | ≥95% recall on planted exceptions, **zero false matches** on known-clean pairs |
+| SC-2 | Matching is accurate | ≥95% recall on planted exceptions, **zero wrong automatic matches** |
 | SC-3 | AI judgment is explicit | Every stage states whether it uses AI and why; the review queue and the grounded agent make this visible, not merely documented |
 | SC-4 | The agent cannot invent numbers | Asked something the data cannot answer, it declines rather than speculating |
 | SC-5 | Accuracy is stated, not asserted | An in-app evaluation page reports precision/recall per exception type against ground truth |

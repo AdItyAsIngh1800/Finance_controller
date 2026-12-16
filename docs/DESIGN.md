@@ -140,14 +140,15 @@ Design commitments:
 ```
 Match rate                      Exceptions by type
 ┌──────────┐                    UNMATCHED_SOURCE      3  High
-│  94.2%   │  236 / 250         AMOUNT_MISMATCH       2  High
+│  88.4%   │  220 / 249         AMOUNT_MISMATCH       3  High
 └──────────┘                    FEE_VARIANCE          1  High
-                                DUPLICATE_SUSPECTED   2  Medium
+Waiting for you   16            DUPLICATE_SUSPECTED   3  Medium
 Matched by tier                 TIMING_DIFFERENCE     5  Low
-  Exact reference       198     PARTIAL_PAYMENT       1  Low
-  Amount + date          24
-  Fuzzy reference        11     Matching parameters        [ ⓘ ]
-  Partial set             3       Date window      ± 3 days
+  Exact reference       217     PARTIAL_PAYMENT       1  Low
+  Amount + date           0
+  Similar reference       0     Matching parameters        [ ⓘ ]
+  Combined payments       1       Date window      ± 3 days
+  Paired by hand          0
                                   Amount tolerance ± 0.5% or ₹1
                                   Ref similarity   ≥ 0.85
 ```
@@ -157,6 +158,10 @@ Matched by tier                 TIMING_DIFFERENCE     5  Low
 **Matched-by-tier is shown, not hidden.** It communicates that matching is a transparent mechanism with gradations of confidence rather than an opaque verdict.
 
 **The parameters panel is always visible**, not behind a settings modal. Read-only, showing the values this run actually used (from `recon_runs.params`). Thresholds a user cannot see are magic numbers they cannot trust.
+
+**Suggested matches sit above the exceptions**, because answering them is the quickest work on the page. Each row shows both records, the difference and the reason, with Accept and Reject. Tick boxes and "select all" cover the rows on screen only, so nothing unseen is ever accepted. Answered rows move to a closed list where each can be undone. Totals are never updated before the server confirms them.
+
+**The printed report lists unanswered suggestions as "Not confirmed".** A page someone signs must not imply they were checked.
 
 ---
 
@@ -190,7 +195,9 @@ Filter: [ All types ▾ ] [ All severities ▾ ]              14 exceptions
 - `stated_reason` is a sentence. Never a code, never a template with slots showing.
 - **"Ask about this"** opens S-7 pre-loaded with the exception in context, connecting the deterministic finding to the explanation layer.
 
-*States:* no exceptions (a genuine success state — say so warmly, do not render an empty table) · filtered-to-empty · loading.
+- **A contested group opens with "Pair by hand"**: one dropdown of ledger entries per payment. Pairs that do not add up are refused with both totals named.
+
+*States:* no exceptions (a genuine success state — say so warmly, do not render an empty table, and do not say it while suggestions are waiting) · filtered-to-empty · loading.
 
 ---
 
