@@ -15,7 +15,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { ReconDataSource } from '@/ai/agent-tools';
+import { readSearchTerm, type ReconDataSource } from '@/ai/agent-tools';
 import { formatMinor, toMinor } from '@/core/money';
 import type { SettlementDetail } from '@/core/types';
 import { decodeFromJsonb, readMinorColumn } from './serialize';
@@ -215,53 +215,95 @@ export function createSupabaseDataSource(
     },
 
     async findRecords(query: string) {
-      const needle = query.trim();
-      if (needle.length === 0) return { error: 'A search term is required.' };
+      const term = readSearchTerm(query);
+      if (term.text.length === 0) return { error: 'A search term is required.' };
 
-      const columns = 'id, external_ref, txn_date, amount_minor';
-      const [{ data: sources }, { data: ledgers }, { data: exceptions }] = await Promise.all([
-        client
-          .from('source_records')
-          .select(columns)
-          .eq('dataset_id', datasetId)
-          .ilike('external_ref', `%${needle}%`)
-          .limit(SEARCH_LIMIT),
-        client
-          .from('ledger_entries')
-          .select(columns)
-          .eq('dataset_id', datasetId)
-          .ilike('external_ref', `%${needle}%`)
-          .limit(SEARCH_LIMIT),
+      /** A record as this search reads it. */
+      interface FoundRecord {
+        readonly id: string;
+        readonly external_ref: string;
+        readonly txn_date: string;
+        readonly amount_minor: string | number;
+      }
+
+      /**
+       * Unwraps a response, failing loudly. Reporting a failed query as "no
+       * records found" would have the agent state something false about money.
+       */
+      const rowsOf = <T,>(response: {
+        data: readonly unknown[] | null;
+        error: { message: string } | null;
+      }): T[] => {
+        if (response.error !== null) throw new Error(response.error.message);
+        return (response.data ?? []) as T[];
+      };
+
+      /** Finds one side's records under every reading of the term. */
+      const searchSide = async (table: 'source_records' | 'ledger_entries') => {
+        // One more than is shown, so the result can say whether it was cut short.
+        const base = () =>
+          client
+            .from(table)
+            .select('id, external_ref, txn_date, amount_minor')
+            .eq('dataset_id', datasetId)
+            .order('id')
+            .limit(SEARCH_LIMIT + 1);
+        const responses = await Promise.all([
+          base().ilike('external_ref', `%${term.text}%`),
+          ...(term.date === undefined ? [] : [base().eq('txn_date', term.date)]),
+          ...(term.amountMinor === undefined
+            ? []
+            : [
+                base().in('amount_minor', [
+                  term.amountMinor.toString(),
+                  (-term.amountMinor).toString(),
+                ]),
+              ]),
+        ]);
+        const found = responses.flatMap((response) => rowsOf<FoundRecord>(response));
+        return [...new Map(found.map((record) => [record.id, record])).values()];
+      };
+
+      const [sources, ledgers] = await Promise.all([
+        searchSide('source_records'),
+        searchSide('ledger_entries'),
+      ]);
+
+      const searchExceptions = () =>
         client
           .from('exceptions')
           .select('id, type, severity, stated_reason')
           .eq('recon_run_id', runId)
-          .ilike('stated_reason', `%${needle}%`)
-          .limit(SEARCH_LIMIT),
-      ]);
+          .order('id')
+          .limit(SEARCH_LIMIT);
+      // A stated reason need not mention the date or amount searched for, so the
+      // findings attached to the records just found are looked up as well.
+      const exceptions = (
+        await Promise.all([
+          searchExceptions().ilike('stated_reason', `%${term.text}%`),
+          searchExceptions().overlaps('source_record_ids', sources.map((record) => record.id)),
+          searchExceptions().overlaps('ledger_entry_ids', ledgers.map((record) => record.id)),
+        ])
+      ).flatMap((response) => rowsOf<{ id: string }>(response));
 
-      const asRecord = (side: 'source' | 'ledger') => (row: unknown) => {
-        const record = row as {
-          id: string;
-          external_ref: string;
-          txn_date: string;
-          amount_minor: string | number;
-        };
-        return {
-          id: record.id,
-          side,
-          reference: record.external_ref,
-          date: record.txn_date,
-          amount: formatMinor(readMinorColumn(record.amount_minor)),
-        };
-      };
+      const asRecord = (side: 'source' | 'ledger') => (record: FoundRecord) => ({
+        id: record.id,
+        side,
+        reference: record.external_ref,
+        date: record.txn_date,
+        amount: formatMinor(readMinorColumn(record.amount_minor)),
+      });
 
       return {
+        moreRecordsExist: sources.length > SEARCH_LIMIT || ledgers.length > SEARCH_LIMIT,
         records: [
-          ...(sources ?? []).map(asRecord('source')),
-          ...(ledgers ?? []).map(asRecord('ledger')),
+          ...sources.slice(0, SEARCH_LIMIT).map(asRecord('source')),
+          ...ledgers.slice(0, SEARCH_LIMIT).map(asRecord('ledger')),
         ],
-        exceptions: (exceptions ?? []) as unknown[],
+        exceptions: [...new Map(exceptions.map((row) => [row.id, row])).values()].slice(
+          0,
+          SEARCH_LIMIT,
+        ),
       };
     },
   };

@@ -13,9 +13,9 @@
  * @module
  */
 
-import { formatMinor } from '../core/money';
+import { absMinor, formatMinor } from '../core/money';
 import type { EvidenceLine, NormalizedRecord, ReconResult, SettlementDetail } from '../core/types';
-import type { ReconDataSource } from './agent-tools';
+import { readSearchTerm, type ReconDataSource } from './agent-tools';
 
 /** Renders an evidence line with amounts already formatted. */
 function presentEvidence(line: EvidenceLine): Record<string, string> {
@@ -134,17 +134,21 @@ export function createFixtureDataSource(
     },
 
     async findRecords(query: string) {
-      const needle = query.trim().toUpperCase();
+      const term = readSearchTerm(query);
+      const needle = term.text.toUpperCase();
       if (needle.length === 0) return { error: 'A search term is required.' };
 
       const matchesRecord = (record: NormalizedRecord): boolean =>
         record.externalRef.toUpperCase().includes(needle) ||
-        record.date.includes(needle) ||
-        formatMinor(record.amountMinor).includes(needle);
+        record.date === term.date ||
+        absMinor(record.amountMinor) === term.amountMinor;
+
+      const found = [...source, ...ledger].filter(matchesRecord);
+      const foundIds = new Set(found.map((record) => record.id));
 
       return {
-        records: [...source, ...ledger]
-          .filter(matchesRecord)
+        moreRecordsExist: found.length > 10,
+        records: found
           .slice(0, 10)
           .map((record) => ({
             id: record.id,
@@ -158,7 +162,8 @@ export function createFixtureDataSource(
             const ids = [...entry.exception.sourceRecordIds, ...entry.exception.ledgerEntryIds];
             return (
               referenceOf(ids).toUpperCase().includes(needle) ||
-              entry.exception.type.includes(needle)
+              entry.exception.type.includes(needle) ||
+              ids.some((id) => foundIds.has(id))
             );
           })
           .slice(0, 10)

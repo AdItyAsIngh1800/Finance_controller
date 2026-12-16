@@ -17,6 +17,8 @@
  */
 
 import { Type, type FunctionDeclaration } from '@google/genai';
+import { isIsoDate } from '../core/dates';
+import { absMinor, parseMinor, type Minor } from '../core/money';
 
 /**
  * Everything the agent is permitted to know.
@@ -34,6 +36,36 @@ export interface ReconDataSource {
   getSettlementBreakdown(reference: string): Promise<unknown>;
   /** Records and exceptions matching a reference, amount, or date. */
   findRecords(query: string): Promise<unknown>;
+}
+
+/** What a search term could mean. More than one can apply at once. */
+export interface SearchTerm {
+  /** Matched against references, always. */
+  readonly text: string;
+  /** Set when the term is a calendar date. */
+  readonly date?: string;
+  /** Set when the term reads as money. Unsigned: "₹500" should find a debit too. */
+  readonly amountMinor?: Minor;
+}
+
+/**
+ * Works out what a search term could be looking for.
+ *
+ * Shared by both data sources so a search the fixtures prove is the search
+ * production runs. "4471" is deliberately read as both a fragment of a
+ * reference and ₹4,471.00, since nothing in it says which was meant.
+ *
+ * @param query - The term as the model supplied it.
+ * @returns Every reading that applies.
+ */
+export function readSearchTerm(query: string): SearchTerm {
+  const text = query.trim();
+  if (isIsoDate(text)) return { text, date: text };
+  try {
+    return { text, amountMinor: absMinor(parseMinor(text)) };
+  } catch {
+    return { text };
+  }
 }
 
 /** The declarations handed to the model. */
@@ -85,7 +117,9 @@ export const AGENT_FUNCTIONS: readonly FunctionDeclaration[] = [
       properties: {
         query: {
           type: Type.STRING,
-          description: 'A reference, amount, or date to search for.',
+          description:
+            'One reference, one amount such as "1212.50", or one date as YYYY-MM-DD. ' +
+            'Amounts match exactly, whichever direction the money moved.',
         },
       },
       required: ['query'],
