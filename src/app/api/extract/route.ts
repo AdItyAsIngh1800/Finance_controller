@@ -16,9 +16,7 @@ import { isRecordSide } from '@/core/taxonomy';
 import { promoteExtraction } from '@/lib/pipeline';
 import { consume } from '@/lib/rate-limit';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
-
-/** Ceiling on an uploaded document. */
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from '@/lib/upload-limit';
 
 /** Media types the model can read. */
 const ACCEPTED_TYPES = new Set([
@@ -68,7 +66,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
   if (file.size > MAX_UPLOAD_BYTES) {
     return NextResponse.json(
-      { error: `Document is larger than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.` },
+      { error: `Document is larger than ${MAX_UPLOAD_LABEL}.` },
       { status: 413 },
     );
   }
