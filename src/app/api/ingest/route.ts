@@ -5,23 +5,20 @@
  * contents. Rejection is all-or-nothing: a single malformed row rejects the
  * file, with every offending line reported at once.
  *
+ * A file in another layout comes with a `layout`: the column choices the person
+ * confirmed. They are validated and applied here, to the file itself, so the
+ * browser's preview is never trusted as the result.
+ *
  * @see docs/REQUIREMENTS.md FR-3
  * @module
  */
 
 import { NextResponse, type NextRequest } from 'next/server';
+import { readLayout, type FileLayout } from '@/core/adapters/columns';
 import { isRecordSide } from '@/core/taxonomy';
 import { ingestCsv } from '@/lib/pipeline';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
-
-/**
- * Upload ceiling.
- *
- * A settlement export of a few thousand rows is well under a megabyte; ten
- * gives generous headroom while keeping a hostile or mistaken upload from
- * exhausting request memory.
- */
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from '@/lib/upload-limit';
 
 /** Content types a CSV upload plausibly arrives as, across browsers and OSes. */
 const ACCEPTED_TYPES = new Set([
@@ -31,6 +28,21 @@ const ACCEPTED_TYPES = new Set([
   'application/vnd.ms-excel',
   '',
 ]);
+
+/**
+ * Reads the column choices sent with a file.
+ *
+ * @returns The layout, `undefined` if none was sent, or `null` if it is invalid.
+ */
+function layoutFrom(value: FormDataEntryValue | null): FileLayout | null | undefined {
+  if (value === null) return undefined;
+  if (typeof value !== 'string') return null;
+  try {
+    return readLayout(JSON.parse(value));
+  } catch {
+    return null;
+  }
+}
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const user = await getCurrentUser();
@@ -54,7 +66,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
   if (file.size > MAX_UPLOAD_BYTES) {
     return NextResponse.json(
-      { error: `File is larger than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.` },
+      { error: `File is larger than ${MAX_UPLOAD_LABEL}.` },
       { status: 413 },
     );
   }
@@ -63,6 +75,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       { error: `Expected a CSV file, received "${file.type}".` },
       { status: 415 },
     );
+  }
+
+  const layout = layoutFrom(form.get('layout'));
+  if (layout === null) {
+    return NextResponse.json({ error: 'Those column choices are not valid.' }, { status: 400 });
   }
 
   const client = await createClient();
@@ -88,6 +105,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       domain: (dataset as { domain: 'settlement' | 'bank' }).domain,
       side,
       text: await file.text(),
+      ...(layout === undefined ? {} : { layout }),
     });
 
     if (result.errors.length > 0) {

@@ -12,6 +12,13 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { parseBankCsv } from '@/core/adapters/bank';
+import {
+  layoutKey,
+  readWithLayout,
+  splitAtHeader,
+  type FileLayout,
+} from '@/core/adapters/columns';
+import { parseGrid } from '@/core/adapters/csv';
 import { parseSettlementCsv } from '@/core/adapters/settlement';
 import { isIsoDate } from '@/core/dates';
 import { parseMinor } from '@/core/money';
@@ -77,7 +84,9 @@ export interface IngestResult {
  * repeat, and it matches what a user means by "upload my ledger".
  *
  * @param client - Supabase client bound to the signed-in user's session.
- * @param options - Dataset, side, domain, and file contents.
+ * @param options - Dataset, side, domain, and file contents. `layout` says which
+ *   column is which when the file is not in the app's own layout; it is
+ *   remembered once the file has loaded.
  * @returns How many records were written, or the errors that prevented it.
  */
 export async function ingestCsv(
@@ -87,10 +96,14 @@ export async function ingestCsv(
     readonly domain: Domain;
     readonly side: RecordSide;
     readonly text: string;
+    readonly layout?: FileLayout;
   },
 ): Promise<IngestResult> {
-  const { datasetId, domain, side, text } = options;
-  const parsed = parseForDomain(domain, text, side);
+  const { datasetId, domain, side, text, layout } = options;
+  const parsed =
+    layout === undefined
+      ? parseForDomain(domain, text, side)
+      : readWithLayout(text, domain, side, layout);
 
   if (parsed.errors.length > 0) {
     return { inserted: 0, errors: parsed.errors };
@@ -99,7 +112,40 @@ export async function ingestCsv(
     return { inserted: 0, errors: [{ lineNumber: 1, reason: 'file contains no data rows' }] };
   }
 
-  return { inserted: await replaceCsvSide(client, { datasetId, side, records: parsed.records }), errors: [] };
+  const inserted = await replaceCsvSide(client, { datasetId, side, records: parsed.records });
+  if (layout !== undefined) await rememberLayout(client, { domain, side, text, layout });
+  return { inserted, errors: [] };
+}
+
+/**
+ * Saves column choices for the next file with the same headings.
+ *
+ * Never throws: the file has already loaded, and failing the upload because its
+ * layout was not remembered would report a loss that did not happen.
+ */
+async function rememberLayout(
+  client: SupabaseClient,
+  options: {
+    readonly domain: Domain;
+    readonly side: RecordSide;
+    readonly text: string;
+    readonly layout: FileLayout;
+  },
+): Promise<void> {
+  const { domain, side, text, layout } = options;
+  const { headings } = splitAtHeader(parseGrid(text), layout.headerLine);
+  const { error } = await client.from('column_layouts').upsert(
+    {
+      domain,
+      side,
+      header_key: layoutKey(headings),
+      // Undoing an Excel swap is about this one file, never the next.
+      layout: { ...layout, unswapDates: false },
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'user_id,domain,side,header_key' },
+  );
+  if (error !== null) console.error(`Column choices were not remembered: ${error.message}`);
 }
 
 /**
