@@ -12,6 +12,7 @@ import { Breadcrumb, PageHeading } from '@/components/app-header';
 import { AppShell } from '@/components/app-sidebar';
 import { ExtractionReview, type ReviewItem } from '@/components/extraction-review';
 import { buttonClasses, EmptyState, PageShell } from '@/components/ui';
+import { datasetLabel, type NamedDataset } from '@/lib/clients';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 
 /** How long a preview link stays valid. Long enough to review, not indefinite. */
@@ -61,7 +62,7 @@ export default async function ReviewPage({
 
   const { data: dataset } = await client
     .from('datasets')
-    .select('id, name')
+    .select('name, period, clients(name)')
     .eq('id', id)
     .maybeSingle();
   if (dataset === null) notFound();
@@ -107,14 +108,14 @@ export default async function ReviewPage({
     }),
   );
 
-  const datasetName = (dataset as { name: string }).name;
+  const datasetName = datasetLabel(dataset as unknown as NamedDataset);
 
   return (
     <AppShell email={user?.email}>
       <PageShell width="wide">
         <Breadcrumb
           items={[
-            { label: 'Datasets', href: '/datasets' },
+            { label: 'Overview', href: '/datasets' },
             { label: datasetName, href: `/datasets/${id}` },
             { label: 'Review' },
           ]}
