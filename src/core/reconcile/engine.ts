@@ -39,7 +39,7 @@ import {
   toMinor,
   type Minor,
 } from '../money';
-import { refLineage } from '../refs';
+import { displayRef, refLineage } from '../refs';
 import { EXCEPTION_SEVERITY, SEVERITY_RANK } from '../taxonomy';
 import type {
   EvidenceLine,
@@ -71,6 +71,11 @@ type Pool = Map<string, NormalizedRecord>;
 
 /** Evidence lines shown for a contested group before the rest are only counted. */
 const MAX_GROUP_EVIDENCE = 20;
+
+/** Names a record inside a sentence, where a blank would leave a hole. */
+function named(record: NormalizedRecord): string {
+  return record.externalRef.trim().length === 0 ? 'a line with no reference' : record.externalRef;
+}
 
 /** "1 payment", "3 payments". */
 function counted(count: number, singular: string, plural: string): string {
@@ -147,7 +152,7 @@ function unmatched(record: NormalizedRecord): ReconException {
         'UNMATCHED_SOURCE',
         [record],
         [],
-        `No ledger entry corresponds to ${record.externalRef} for ` +
+        `No ledger entry corresponds to ${named(record)} for ` +
           `${formatMinor(record.amountMinor)} dated ${record.date}.`,
         [{ label: 'Amount', sourceMinor: record.amountMinor }],
         'Record this transaction in the ledger, or confirm it should not be there.',
@@ -156,7 +161,7 @@ function unmatched(record: NormalizedRecord): ReconException {
         'UNMATCHED_LEDGER',
         [],
         [record],
-        `The external source never confirmed ${record.externalRef} for ` +
+        `The external source never confirmed ${named(record)} for ` +
           `${formatMinor(record.amountMinor)} dated ${record.date}.`,
         [{ label: 'Amount', ledgerMinor: record.amountMinor }],
         'Confirm whether this transaction actually occurred.',
@@ -324,8 +329,8 @@ function amountMismatch(
 /** The finding for records that fit each other equally well. */
 function contested(group: RecordGroup, statedReason: string): ReconException {
   const lines: EvidenceLine[] = [
-    ...group.sources.map((r) => ({ label: r.externalRef, sourceMinor: r.amountMinor })),
-    ...group.ledgers.map((r) => ({ label: r.externalRef, ledgerMinor: r.amountMinor })),
+    ...group.sources.map((r) => ({ label: displayRef(r.externalRef), sourceMinor: r.amountMinor })),
+    ...group.ledgers.map((r) => ({ label: displayRef(r.externalRef), ledgerMinor: r.amountMinor })),
   ];
   const hidden = lines.length - MAX_GROUP_EVIDENCE;
   return exceptionOf(
@@ -601,7 +606,9 @@ export function reconcile(input: ReconInput): ReconResult {
       [ledger],
       'EXACT_AMOUNT_DATE',
       `The amounts are equal and the dates are ${days === 0 ? 'the same' : `${counted(days, 'day', 'days')} apart`}, ` +
-        `but the references ${source.externalRef} and ${ledger.externalRef} do not agree.`,
+        (source.normalizedRef.length === 0 || ledger.normalizedRef.length === 0
+          ? `but ${named(source)} and ${named(ledger)} cannot be compared by reference.`
+          : `but the references ${source.externalRef} and ${ledger.externalRef} do not agree.`),
     );
   }
 
@@ -671,7 +678,7 @@ export function reconcile(input: ReconInput): ReconResult {
       addContested(
         group,
         `${counted(group.ledgers.length, 'ledger entry', 'ledger entries')}, including ` +
-          `${ledger.externalRef}, can be made up in ${sets.length} different ways from nearby ` +
+          `${named(ledger)}, can be made up in ${sets.length} different ways from nearby ` +
           `payments, so it is not clear which is right.`,
       );
       continue;
@@ -683,7 +690,7 @@ export function reconcile(input: ReconInput): ReconResult {
       'PARTIAL_SET',
       `${group.sources.length} payments near this date add up to exactly ` +
         `${formatMinor(ledger.amountMinor)}, but their references do not say they belong to ` +
-        `${ledger.externalRef}.`,
+        `${named(ledger)}.`,
     );
   }
 

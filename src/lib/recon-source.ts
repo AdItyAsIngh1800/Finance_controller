@@ -17,6 +17,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { MATCH_STATUS_MEANING, readSearchTerm, type ReconDataSource } from '@/ai/agent-tools';
 import { formatMinor, formatStated, toMinor } from '@/core/money';
+import { displayRef } from '@/core/refs';
 import type { MatchStatus, SettlementDetail } from '@/core/types';
 import { decodeFromJsonb, readMinorColumn } from './serialize';
 import { fetchAll, fetchByIds } from './supabase/query';
@@ -102,7 +103,7 @@ export function createSupabaseDataSource(
     const row = [...(sources ?? []), ...(ledgers ?? [])][0] as
       | { external_ref: string }
       | undefined;
-    return row?.external_ref ?? '';
+    return row === undefined ? '' : displayRef(row.external_ref);
   };
 
   return {
@@ -379,13 +380,13 @@ export function createSupabaseDataSource(
           ])
         )
           .flat()
-          .map((row) => [row.id, row.external_ref]),
+          .map((row) => [row.id, displayRef(row.external_ref)]),
       );
 
       const asRecord = (side: 'source' | 'ledger') => (record: FoundRecord) => ({
         id: record.id,
         side,
-        reference: record.external_ref,
+        reference: displayRef(record.external_ref),
         date: record.txn_date,
         amount: formatMinor(readMinorColumn(record.amount_minor)),
       });

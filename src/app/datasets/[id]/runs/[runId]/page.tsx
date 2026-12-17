@@ -20,6 +20,7 @@ import { RunWorkspace } from '@/components/run-workspace';
 import type { RecordView, SuggestionView } from '@/components/suggestion-list';
 import { ReconciliationBar } from '@/components/reconciliation-bar';
 import { formatMinor, sumMinor, toMinor } from '@/core/money';
+import { displayRef } from '@/core/refs';
 import { EXCEPTION_SEVERITY, MATCH_TIERS, SEVERITY_RANK, type ExceptionType, type MatchStatus, type MatchTier, type Severity } from '@/core/taxonomy';
 import { Card, PageShell, SectionHeading } from '@/components/ui';
 import { decodeFromJsonb, readMinorColumn } from '@/lib/serialize';
@@ -196,7 +197,7 @@ export default async function RunPage({
   ]);
   for (const row of [...sources, ...ledgers]) {
     recordById.set(row.id, {
-      ref: row.external_ref,
+      ref: displayRef(row.external_ref),
       date: row.txn_date,
       amountMinor: BigInt(row.amount_minor),
       minConfidence: row.extractions?.min_confidence ?? null,

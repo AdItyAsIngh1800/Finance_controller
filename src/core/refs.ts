@@ -41,6 +41,19 @@ export function normalizeRef(raw: string): string {
 }
 
 /**
+ * Names a reference on screen, including when there is none.
+ *
+ * Bank charges and some cash lines have no reference. Printed as they are, a
+ * finding about one would start with a blank.
+ *
+ * @param raw - The reference exactly as supplied.
+ * @returns The reference, or `'No reference'`.
+ */
+export function displayRef(raw: string): string {
+  return raw.trim().length === 0 ? 'No reference' : raw;
+}
+
+/**
  * Lists the references a record could be filed under, most specific first.
  *
  * Instalments are labelled by adding to the parent reference, so `ORD-4500-2`
