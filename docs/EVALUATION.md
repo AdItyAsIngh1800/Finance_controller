@@ -284,6 +284,34 @@ suite meaningless.
 
 ---
 
+### 5.5 Large realistic datasets
+
+Measured 17 December 2026 with `npm run testdata:check` and `npm run testdata:database`
+([how they work](../scripts/testdata/README.md)). These are separate from the scorecard: they
+model business events and real export formats, and some are built to cause wrong matches.
+
+| Dataset | Rows | Wrong automatic matches |
+|---|---|---|
+| `razorpay-month`, `razorpay-excel`, `bank-year`, `same-price` | 67,736 | **0** |
+| `instalments` | 5,698 | **40** |
+| `lookalike-references` | 4,863 | **311** |
+| `amounts-and-reasons` | 4,580 | **0** |
+
+**The zero in §5.1 and §5.2 is therefore true of that data and not of every file.** The 351 wrong
+matches were provoked on purpose, by giving unrelated rows the same amount and confusable
+references. They show what can go wrong, not how often it will.
+
+Causes, all listed in `scripts/testdata/known-issues.ts`:
+
+- `NA`, `CASH` or `0` is treated as a real reference.
+- Separators are removed before comparing, so `12/345` equals `123/45`. Letters outside A to Z
+  are dropped as well.
+- An exact match ignores dates, so a number series that restarts each year can match last year's.
+
+A person cannot currently reject an automatic match, so these could not be corrected in the app.
+
+Saving, totals, remembered answers and simultaneous uploads passed every check.
+
 ## 6. Known Limitations
 
 Stated here in full rather than discovered by a judge. This section is also rendered in-product on `/evaluation`.

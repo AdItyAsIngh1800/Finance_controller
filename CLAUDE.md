@@ -15,8 +15,12 @@ npm run test:watch        # vitest in watch mode
 npm run lint              # eslint
 npm run generate:fixtures # regenerate synthetic data + ground-truth manifests
 npm run scorecard         # print per-type precision/recall, wrong automatic matches, suggestions
+npm run testdata:check    # large realistic datasets against the truth; lists known faults
 supabase db push          # apply migrations in supabase/migrations/
 ```
+
+`scripts/testdata/README.md` covers the large datasets, including the checks that
+need a local Supabase. Fixing a fault means removing it from `known-issues.ts`.
 
 Run a single test file or case:
 
