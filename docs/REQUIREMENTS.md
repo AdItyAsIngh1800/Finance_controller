@@ -33,17 +33,22 @@ Every requirement below is written to be independently verifiable. `VERIFICATION
 | FR-2.3 | A user can list their datasets and open one | P0 | UI walkthrough |
 | FR-2.4 | A user can delete a dataset, its dependent rows, and its uploaded documents | P2 | Delete a dataset; confirm records, runs and exceptions are gone and storage holds no orphans |
 
-### FR-3 — CSV Ingestion
+### FR-3 — File Ingestion
 
 | ID | Requirement | Priority | Verified by |
 |---|---|---|---|
-| FR-3.1 | A user can upload a CSV for either side of a dataset | P0 | Upload fixture CSVs |
+| FR-3.1 | A user can upload a CSV or `.xlsx` export for either side of a dataset | P0 | Upload fixture CSVs |
 | FR-3.2 | The domain adapter normalizes CSV rows into `NormalizedRecord` | P0 | Unit test per adapter |
 | FR-3.3 | Malformed rows are rejected with a row-numbered reason, not silently dropped | P0 | Upload a deliberately corrupt CSV |
 | FR-3.4 | Monetary values are parsed to integer minor units; no float is retained | P0 | Unit test asserting integer type and exact value |
 | FR-3.5 | Ingestion is idempotent per file — re-uploading does not duplicate records | P1 | Upload the same file twice, compare row counts |
 | FR-3.6 | An upload is stored whole or not at all, and never removes records promoted from documents | P0 | Force a failure partway; confirm the previous rows are intact |
 | FR-3.7 | Every stored row is reconciled, whatever the file size | P0 | Reconcile 1,500 rows per side; compare the run's counts with the file |
+| FR-3.8 | A file in an unknown layout is previewed, and loads only after the user confirms the columns | P0 | Upload a bank export; nothing is stored until Load |
+| FR-3.9 | The server applies the confirmed layout itself and re-checks every row | P0 | Post a tampered layout; expect 400 or 422 and no change |
+| FR-3.10 | A date that can be read two ways is asked about, never guessed | P0 | Unit test; upload a file with no day above 12 |
+| FR-3.11 | Lines left out of a file are listed with the reason | P0 | Upload a statement with a title and a total line |
+| FR-3.12 | Confirmed columns are remembered by heading, for the user who confirmed them | P1 | Upload twice; attempt to read as another user |
 
 ### FR-4 — Stage 1: Document Extraction (AI)
 

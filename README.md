@@ -41,7 +41,7 @@ flowchart LR
         AG --> ANS["Answer + visible call trace<br/>quotes figures, never computes them"]
     end
 
-    CSV["CSV upload"] --> S2
+    CSV["CSV or Excel upload"] --> S2
     GEM -->|"&ge; 0.85"| S2
     S1 --> S2 --> S3
 
@@ -85,7 +85,8 @@ The honest caveat, stated up front: **this system has never seen a real bank sta
 ## Features
 
 - Google or email sign-in, with per-user isolation enforced by **database-level Row-Level Security**, not just a login screen
-- CSV ingestion for both domains, plus PDF/image extraction for settlement statements — with confidence gating and a human review queue
+- CSV and Excel files for both domains. If the columns are unfamiliar, you confirm which is which in a preview, and the choice is remembered
+- PDF/image extraction for settlement statements, with confidence gating and a human review queue
 - Deterministic matching: records whose references agree match automatically; anything weaker is suggested for a person to accept or reject, one at a time or in bulk
 - Answers are remembered on the next run, for as long as the records they were about do not change
 - Groups with more than one possible answer are never guessed; they are paired by hand

@@ -93,6 +93,15 @@ bank PDF ───────┘                      │                      
                         domain-specific data rides in `detail` JSONB
 ```
 
+A file in any other layout gets one step first (`adapters/columns.ts`):
+
+```
+client's file ─► suggestLayout ─► person confirms ─► readWithLayout ─► the same adapters
+ (.xlsx → CSV in the browser)      (preview)          (browser preview and server import)
+```
+
+The preview and the import call the same function, so what was approved is what is stored. Columns are suggested from their names and contents by plain code. The server receives the original text and the layout, checks both, and never opens a spreadsheet.
+
 `NormalizedRecord` is the contract:
 
 ```ts
@@ -158,7 +167,8 @@ source[] + ledger[]
 
 ```
 1. Upload
-   CSV  → adapter → NormalizedRecord[] → source_records / ledger_entries
+   CSV, XLSX → columns confirmed if the layout is new → adapter → NormalizedRecord[]
+        → source_records / ledger_entries
    PDF  → Storage → Gemini (schema + confidence)
                        │
                        ├─ all fields ≥ 0.85, and they add up ──► confirmed ──► promoted to record
@@ -194,7 +204,10 @@ The service-role key and the Gemini key live server-side only. All Gemini calls 
 | Gemini unavailable during extraction | `status = failed`, error surfaced, **ledger untouched** | Never write a partial record |
 | Low extraction confidence | `needs_review`, blocked from ledger | Quarantine, never guess |
 | Gemini unavailable during Q&A | Q&A degrades; dashboard and exception queue fully usable | AI is additive, not load-bearing |
-| Malformed CSV row | Rejected with row number and reason | Never silently drop data |
+| Malformed row | Whole file rejected, with row numbers and reasons | Never silently drop data |
+| Title, total or unsettled line in an export | Left out and listed before loading | Never silently drop data |
+| Date order the file cannot prove | Asks the user | Never guess |
+| Reference shortened by Excel (`2.19E+11`) | Refused: the digits are gone | Never guess |
 | Agent asked something unanswerable | Explicit refusal | Grounding working as designed |
 | Reconciliation error mid-run | Run fails atomically; prior runs intact | Runs are append-only |
 
@@ -209,12 +222,14 @@ src/
   core/                    ← pure TypeScript, zero external imports
     types.ts               NormalizedRecord, Match, Exception
     taxonomy.ts            frozen exception taxonomy
-    adapters/              settlement.ts · bank.ts
+    dates.ts               reading dates and proving their order
+    adapters/              settlement.ts · bank.ts · columns.ts · csv.ts
     reconcile/             engine.ts · tiers.ts · config.ts · engine.test.ts
     generate/              synthetic data + ground-truth manifest
   ai/
     extract.ts             Stage 1 — Gemini multimodal + confidence gate
     agent.ts               Stage 3 — Gemini function calling, read-only
+  lib/spreadsheet.ts       .xlsx → CSV, browser only
   lib/supabase/            server.ts · client.ts · middleware.ts
   app/
     api/                   ingest · extract · recon · ask

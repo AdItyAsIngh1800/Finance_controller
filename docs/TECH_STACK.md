@@ -1,6 +1,6 @@
 # Tech Stack — Reckon
 
-**Last updated:** 29 August 2026
+**Last updated:** 17 December 2026
 **Constraint that shaped every choice below:** six days, solo, must be deployed and demoable.
 
 The governing principle is **fewest moving parts that meet the requirement.** Every technology below either does a job nothing already in the stack can do, or it earned its place by removing more work than it added. Rejected alternatives are recorded because "why not X" is a question worth having an answer to.
@@ -12,11 +12,12 @@ The governing principle is **fewest moving parts that meet the requirement.** Ev
 | Layer | Choice |
 |---|---|
 | Language | TypeScript (end to end) |
-| Framework | Next.js (App Router) |
+| Framework | Next.js 16.4 (App Router) |
 | UI | React + Tailwind CSS |
 | AI | Google Gemini API via `@google/genai` |
 | Reconciliation | Plain TypeScript — **no AI, no framework** |
 | Fuzzy matching | `fastest-levenshtein` |
+| Excel reading | `read-excel-file`, browser only |
 | Database | Supabase (PostgreSQL) |
 | Auth | Supabase Auth + `@supabase/ssr`, Google OAuth |
 | Storage | Supabase Storage |
@@ -78,6 +79,16 @@ This is the most consequential technology decision in the project, and the decis
 **Consequences that are the point:** the engine is deterministic (identical input → byte-identical output), unit-testable without mocks or network, and fully auditable. It is also the layer that makes the Q&A agent trustworthy — the agent explains results it did not compute.
 
 **One dependency: `fastest-levenshtein`.** Reference-string similarity for Tier 3. A few kilobytes, zero transitive dependencies, and a correct implementation of an algorithm that is easy to write subtly wrong. Chosen over `fuse.js` (heavyweight for one distance calculation) and over hand-rolling (the correct-on-edge-cases version is not shorter than the import).
+
+---
+
+## 5a. Excel — `read-excel-file`
+
+**Why.** Processors and banks hand out `.xlsx`, and asking for a CSV re-save is how Excel damages dates and long references. It hands numbers over as text, so no amount passes through a float. It is loaded only when a spreadsheet is chosen and runs in the browser, so the server never opens an untrusted workbook.
+
+**Rejected:** SheetJS (`xlsx`). The npm version has known advisories and the fixed one is published only on its own CDN.
+
+**Ceiling:** no `.xls`. The user is told to save as `.xlsx`.
 
 ---
 

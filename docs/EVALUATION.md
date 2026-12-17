@@ -290,6 +290,8 @@ Stated here in full rather than discovered by a judge. This section is also rend
 
 ### Validation
 - **Never tested on real data.** All figures come from data the system generated itself. This validates internal logic, not real-world robustness. *The single most important limitation on this list.*
+- **Razorpay's reports were tested on its published samples only.** Their GST column is zero in every row, so the rule for adding GST to the fee is unconfirmed.
+- **Bank layouts are unconfirmed.** No real download from HDFC, ICICI, SBI or Axis has been tried. Common column names are suggested and a person corrects the rest.
 - Planted discrepancies are cleanly typed; real ones compound.
 - Rendered PDFs are cleaner than genuine scans.
 
@@ -297,6 +299,8 @@ Stated here in full rather than discovered by a judge. This section is also rend
 - **Books that share no references start near 0% reconciled.** Everything is suggested and has to be confirmed. That is correct, and it is work.
 - **Payments split four or more ways are found only when they share a reference.** Deliberate ceiling; upgrade path is a DP knapsack.
 - **Two records identical in reference, date and amount cannot be told apart**, so an answer about them is asked again on each run.
+- **References inside a bank narration are not pulled out.** A line whose only reference is in its narration can be suggested, never matched automatically.
+- **Sale amounts on one side and net amounts on the other make every order a mismatch.** The preview shows both totals; it does not block the load.
 - **Single currency per dataset.** Cross-currency needs FX-rate-at-date.
 - **Tolerances are global**, not per-counterparty. Real reconciliation often needs vendor-specific rules.
 - **Answers are remembered, not learned from.** Accepting a pair settles that pair on later runs. It teaches the engine nothing about similar ones.
@@ -306,7 +310,7 @@ Stated here in full rather than discovered by a judge. This section is also rend
   no gross/fees/net breakdown for the schema to describe, so bank documents are
   refused at upload rather than read with a settlement schema — which would
   produce plausible-looking wrong fields in the one place this system promises
-  not to guess. Bank data is ingested as CSV, where the columns are unambiguous.
+  not to guess. Bank data is read from CSV or Excel, where the columns are unambiguous.
 - **Handwriting is unreliable** and not claimed to work.
 - **Unusual layouts degrade quality** — validated against a narrow set of generated templates.
 - **Confidence is model-reported**, not independently verified. Calibration is measured, but a confidently wrong extraction remains possible; the gate mitigates, it does not eliminate.

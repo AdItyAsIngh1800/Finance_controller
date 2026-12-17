@@ -85,6 +85,19 @@ fix it in the types, do not patch it in the adapter.
 Adapters own sign conventions (bank debits are negated at the boundary), so the
 engine never reasons about debit/credit.
 
+### Real files go through a confirmed layout
+
+`src/core/adapters/columns.ts` turns a client's file into the app's own layout,
+then the normal adapters check it. Preview (browser) and import (server) must
+both call `readWithLayout`, so what was approved is what gets stored.
+
+- Suggest, never decide: a date order the file cannot prove is asked about.
+- Lines left out are listed with a reason, never dropped quietly.
+- On the books side of a bank dataset, `Debit` is money **in**.
+- `SettlementDetail` figures are optional. Missing means "not stated", not zero.
+- Excel is converted in the browser (`src/lib/spreadsheet.ts`). The server never
+  opens a workbook.
+
 ### Money is a branded bigint — floats are unrepresentable
 
 `Minor` (`src/core/money.ts`) is `bigint` branded with a unique symbol: an

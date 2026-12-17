@@ -89,7 +89,7 @@ Two symmetric upload panels side by side, labelled by role rather than by jargon
 ```
 ┌─ External source ────────────┐  ┌─ Internal ledger ────────────┐
 │ Settlement report            │  │ Revenue / GL export          │
-│ [ Drop CSV, PDF, or image ]  │  │ [ Drop CSV, PDF, or image ]  │
+│ [ Drop CSV, Excel, PDF… ]    │  │ [ Drop CSV, Excel, PDF… ]    │
 │ 3 files · 248 records        │  │ 1 file · 250 records         │
 └──────────────────────────────┘  └──────────────────────────────┘
 
@@ -99,6 +99,8 @@ Two symmetric upload panels side by side, labelled by role rather than by jargon
 ```
 
 **The run button is disabled while anything sits in review**, with the reason stated inline. This is the human gate enforced in the interface, not merely in the backend — a user should feel the boundary, not just be subject to it.
+
+**A file in an unknown layout opens a preview under the panels.** It shows the column choices, the date question if there is one, money in and out beside the other side's totals, the first rows as they will be stored, and the lines left out. Nothing is stored until "Load 214 rows" is pressed. When that button is disabled, the reason is beside it. Files in the app's own layout skip the preview.
 
 *States:* empty (no files) · uploading (per-file progress) · extracting (per-file spinner) · review-blocked · ready · running · complete · error.
 

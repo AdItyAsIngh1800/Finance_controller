@@ -242,8 +242,22 @@ These writes touch many rows and must never be half-done, so each is one databas
 | `decide_matches(matches, status)` | Accepts, rejects or reopens one suggestion or many, all or none. Never touches `auto` |
 | `pair_records(exception, pairs)` | Saves hand-made pairs from a contested group. Refuses records outside the group or already matched |
 | `refresh_run_totals(run)` | Recounts a run from its rows. Called by the two above |
+| `dataset_side_totals(dataset)` | Read only. Money in and out on each side, shown beside a new file before it loads |
 
 > Reads have the opposite hazard. Supabase returns at most 1,000 rows per request and says nothing when there were more, so any read that can exceed that goes through `fetchAll` or `fetchByIds` (`src/lib/supabase/query.ts`).
+
+### 4.9 `column_layouts`
+
+Which column is which, remembered for the next file with the same headings. It belongs to a user rather than a dataset, because one bank serves many clients.
+
+| Column | Type | Notes |
+|---|---|---|
+| `domain`, `side` | enums | The same heading can mean opposite things on each side: `Debit` is money out at the bank and money in on the books |
+| `header_key` | `text` | The headings, reduced to letters and digits. Unique with `user_id`, `domain` and `side` |
+| `layout` | `jsonb` | `FileLayout` in `src/core/adapters/columns.ts`. Checked again when read |
+| `updated_at` | `timestamptz` | |
+
+It holds headings and column numbers, never rows. A remembered date order is overridden when a new file proves a different one.
 
 ---
 
@@ -263,6 +277,8 @@ These writes touch many rows and must never be half-done, so each is one databas
   ]
 }
 ```
+Only `net_minor` is always there. A file that doesn't state its sale amount, fees, refunds or chargebacks leaves those keys out: **not stated is not zero.** The fee check is skipped when there is nothing to check, and a reason blames a fee or refund only when both files state one.
+
 The order reference is deliberately **not** duplicated here: it already lives on
 the record as `external_ref`, and a second copy is a field that can drift out of
 step with the first. It did exactly that during Phase 5 — a mutation rewrote one
