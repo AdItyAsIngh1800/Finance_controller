@@ -14,12 +14,13 @@ import type { Domain, NormalizedRecord, RecordSide } from '../types';
 import {
   checkDates,
   isAppLayout,
+  layoutKey,
   missingChoices,
   previewTotals,
   readLayout,
   readWithLayout,
+  recallLayout,
   suggestLayout,
-  withProvenDates,
   type FileLayout,
 } from './columns';
 import { parseGrid } from './csv';
@@ -89,6 +90,15 @@ describe('a bank statement as a portal exports it', () => {
     });
   });
 
+  it('leaves out balance lines that carry a date and an amount', () => {
+    const tally =
+      'Date,Particulars,Vch No.,Debit,Credit\n' +
+      '1-Apr-26,By Opening Balance,,5000.00,\n2-Apr-26,Balance transfer fee,P1,,10.00\n';
+    const result = load(tally, 'bank', 'ledger');
+    expect(facts(result.records)).toEqual([['P1', '2026-04-02', -1_000n]]);
+    expect(result.skipped.map((line) => line.reason)).toEqual(['a balance, not a transaction']);
+  });
+
   it('never matches a row with no reference automatically', () => {
     const { records } = load(HDFC, 'bank');
     const books = load('Date,Vch No.,Debit,Credit\n13/08/26,,,17.70\n', 'bank', 'ledger').records;
@@ -99,6 +109,7 @@ describe('a bank statement as a portal exports it', () => {
       params: DEFAULT_RECON_PARAMS,
     });
     expect(matches.map((match) => match.status)).toEqual(['suggested']);
+    expect(matches[0]?.rationale).toContain('a line with no reference');
   });
 });
 
@@ -218,12 +229,16 @@ describe('dates a person has to settle', () => {
   });
 
   it('lets the file overrule a remembered order', () => {
-    const grid = parseGrid('Date,Ref,Amount\n04/13/2026,A,100\n');
-    const remembered: FileLayout = {
-      ...suggestLayout(grid, 'bank', 'source'),
-      dateOrder: 'day-first',
+    const first = parseGrid(unclear);
+    const saved = {
+      key: layoutKey(['Date', 'Ref', 'Amount']),
+      layout: { ...suggestLayout(first, 'bank', 'source'), dateOrder: 'day-first' as const },
     };
-    expect(withProvenDates(grid, remembered).dateOrder).toBe('month-first');
+    // The same headings lower down, under a title the first file did not have.
+    const next = (date: string) => parseGrid(`Acme Ltd\nDate, REF. ,Amount\n${date},A,100\n`);
+    expect(recallLayout(next('03/05/2026'), [saved])).toEqual({ ...saved.layout, headerLine: 2 });
+    expect(recallLayout(next('04/13/2026'), [saved])?.dateOrder).toBe('month-first');
+    expect(recallLayout(parseGrid('Date,Amount\n1,2\n'), [saved])).toBeNull();
   });
 
   it('puts back days and months Excel swapped, only when told to', () => {

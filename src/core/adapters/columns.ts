@@ -120,6 +120,9 @@ const HEADER_SEARCH_LINES = 40;
 /** Longest stretch of a skipped line worth showing. */
 const SKIPPED_TEXT_LENGTH = 80;
 
+/** A balance line printed among the transactions, as Tally does: "By Opening Balance". */
+const BALANCE_LINE = /^(?:(?:to|by)\s+)?(?:opening|closing)\s+balance\W*$|^(?:brought|carried)\s+forward\W*$/i;
+
 /** A reference Excel displayed as a number, losing its last digits: `2.19E+11`. */
 const SHORTENED_REFERENCE = /^\d(?:\.\d+)?E\+\d+$/i;
 
@@ -434,6 +437,37 @@ export function suggestLayout(
   return withProvenDates(grid, layout);
 }
 
+/** A layout a person confirmed earlier, with the headings it belongs to. */
+export interface SavedLayout {
+  readonly key: string;
+  readonly layout: FileLayout;
+}
+
+/**
+ * Reuses a confirmed layout for a file with the same headings.
+ *
+ * The heading line is found again, since the block above it varies by month.
+ *
+ * @param grid - The file's lines.
+ * @param saved - Layouts confirmed earlier for this domain and side.
+ * @returns The layout fitted to this file, or `null` if none has its headings.
+ */
+export function recallLayout(
+  grid: readonly CsvRow[],
+  saved: readonly SavedLayout[],
+): FileLayout | null {
+  for (const row of grid.slice(0, HEADER_SEARCH_LINES)) {
+    const match = saved.find(({ key }) => key === layoutKey(row.values));
+    if (match === undefined) continue;
+    return withProvenDates(grid, {
+      ...match.layout,
+      headerLine: row.lineNumber,
+      unswapDates: false,
+    });
+  }
+  return null;
+}
+
 /**
  * Examines the date column under a layout.
  *
@@ -451,7 +485,7 @@ export function checkDates(grid: readonly CsvRow[], layout: FileLayout): DateChe
   const examples =
     swap === 'clean'
       ? cells.filter((cell) => !/^\d{4}-/.test(cell))
-      : cells.filter((cell) => /^\d{4}-/.test(cell));
+      : cells.filter((cell) => /^\d{4}-/.test(cell)).map((cell) => cell.slice(0, 10));
   return { order, swap, examples: [...new Set(examples)].slice(0, 3) };
 }
 
@@ -605,6 +639,10 @@ export function readGridWithLayout(
     const notPaid = notAPayment(row, columns);
     if (notPaid !== null) {
       skip(row, notPaid);
+      continue;
+    }
+    if (row.values.some((cell) => BALANCE_LINE.test(cell.trim()))) {
+      skip(row, 'a balance, not a transaction');
       continue;
     }
     const dateText = cellAt(row, columns.date);
