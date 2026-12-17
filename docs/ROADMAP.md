@@ -145,8 +145,8 @@ Started 17 December 2026. Reckon is being rebuilt for **accountants who reconcil
 |---|---|---|
 | N1 | Never lose or hide data | 🟡 Deployed 17 December 2026; click-through on the live site pending |
 | N2 | Honest matching — weak matches become suggestions a person confirms | 🟡 Deployed 17 December 2026; click-through on the live site pending |
-| N3 | Accept real files — column mapping, date formats, Excel, Razorpay reports | 🟡 Built and tested locally; not deployed. Not yet tried on a real export |
-| N4 | Clients and periods | ⚪ |
+| N3 | Accept real files — column mapping, date formats, Excel, Razorpay reports | 🟡 Deployed 17 December 2026; not yet tried on a real export |
+| N4 | Clients and periods — every client's accounts for a month, and what each still needs | 🟡 Built and tested locally; in review, not deployed |
 | N5 | Month-end close — notes, sign-off, carry-forward | ⚪ |
 | N6 | Payout matching — one bank deposit to the payments inside it | ⚪ |
 | N7 | Teams | ⚪ |

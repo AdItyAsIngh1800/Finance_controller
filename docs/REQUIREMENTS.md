@@ -28,10 +28,16 @@ Every requirement below is written to be independently verifiable. `VERIFICATION
 
 | ID | Requirement | Priority | Verified by |
 |---|---|---|---|
-| FR-2.1 | A user can create a named dataset and select a domain (`settlement` \| `bank`) | P0 | Create one of each |
+| FR-2.1 | A user can create an account for a client and month, and select a domain (`settlement` \| `bank`) | P0 | Create one of each |
 | FR-2.2 | A dataset holds two sides: external source records and internal ledger entries | P0 | Schema inspection |
 | FR-2.3 | A user can list their datasets and open one | P0 | UI walkthrough |
 | FR-2.4 | A user can delete a dataset, its dependent rows, and its uploaded documents | P2 | Delete a dataset; confirm records, runs and exceptions are gone and storage holds no orphans |
+| FR-2.5 | One screen shows every client account for a month and what each still needs | P0 | `dataset-status.test.ts`; UI walkthrough of every status |
+| FR-2.6 | A dataset cannot be linked to another user's client, and the refusal reveals nothing about that client | P0 | Attempt it as a second user; must fail with `23503` |
+| FR-2.7 | A client that still has datasets cannot be deleted | P0 | Attempt it; must fail with `23503` |
+| FR-2.8 | An account can be carried into the next month | P1 | Start it; confirm the client, name and domain match and it holds no records |
+| FR-2.9 | Rows dated outside the dataset's month are counted and shown, and still loaded | P0 | `period.test.ts`; load a file that crosses the month-end |
+| FR-2.10 | Runs and exceptions can be filtered by client and month | P1 | Filter interaction |
 
 ### FR-3 — File Ingestion
 

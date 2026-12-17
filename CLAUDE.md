@@ -206,6 +206,16 @@ Two filters that are easy to forget, and wrong figures if you do:
 - `superseded_at is null` on `source_records` / `ledger_entries` for "current"
   rows — replaced rows are kept for the runs that used them.
 
+### Clients, months and status
+
+- A dataset is one client's account for one calendar month. `datasets.name` is
+  the account name. Outside its own month, label it with `datasetLabel()`.
+- An account's status is derived in `datasetStatus()`, never stored. Saying
+  "Nothing left to answer" when something is open is the mistake to avoid.
+- `datasets` links to `clients` on `(client_id, user_id)`, because a foreign key
+  check ignores RLS. Keep the owner in it.
+- Rows outside the month are warned about, never refused or dropped.
+
 ### Supabase operational notes
 
 - Project ref `perleyvkxvrncbefkwgb` (`reckon`, ap-southeast-1). Replaced

@@ -80,8 +80,10 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
     const signInUrl = request.nextUrl.clone();
     signInUrl.pathname = '/signin';
     // Preserve the destination so sign-in can return the user where they meant
-    // to go rather than dumping them on a default page.
-    signInUrl.searchParams.set('next', request.nextUrl.pathname);
+    // to go rather than dumping them on a default page. The query goes with it:
+    // it says which month and client they were looking at.
+    signInUrl.search = '';
+    signInUrl.searchParams.set('next', request.nextUrl.pathname + request.nextUrl.search);
     return NextResponse.redirect(signInUrl);
   }
 

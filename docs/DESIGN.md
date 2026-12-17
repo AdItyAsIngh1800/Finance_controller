@@ -53,16 +53,16 @@ That low/high split is the queue's most useful property: a timing difference and
 |---|---|---|---|---|
 | S-0 | Public overview | `/` (signed out) | The three stages and where the AI is not | P0 |
 | S-1 | Sign in | `/signin` | Google OAuth | P0 |
-| S-2 | Dataset list | `/datasets` | Create, open, list | P0 |
+| S-2 | Month overview | `/datasets` | Every client account for a month, and what each still needs | P0 |
 | S-3 | Dataset detail / upload | `/datasets/[id]` | Upload both sides, trigger run | P0 |
 | S-4 | Extraction review | `/datasets/[id]/review` | **The human gate** | P0 |
 | S-5 | Reconciliation dashboard | `/datasets/[id]/runs/[runId]` | Match rate, breakdown, parameters | P0 |
 | S-6 | Exception queue | same, primary panel | Filterable, expandable findings | P0 |
 | S-7 | Ask (Q&A) | side panel on S-5/S-6 | Grounded agent + call trace | P0 |
 | S-8 | Evaluation | `/evaluation` | Accuracy vs ground truth | P0 |
-| S-9 | Reconciliations | `/reconciliations` | Every run, across datasets | P1 |
-| S-10 | Exceptions | `/exceptions` | Every finding, across runs | P1 |
-| S-11 | Settings | `/settings` | Account, and the published thresholds | P1 |
+| S-9 | Reconciliations | `/reconciliations` | Every run, filtered by client and month | P1 |
+| S-10 | Exceptions | `/exceptions` | Every finding, filtered by client and month | P1 |
+| S-11 | Settings | `/settings` | Account, clients, and the published thresholds | P1 |
 | S-12 | Formats | `/formats` | The file shapes the adapters accept | P1 |
 
 ---
@@ -79,6 +79,19 @@ Product name, one-line description, then two paths separated by a rule:
 Both produce an ordinary Supabase session, so middleware, RLS and `getCurrentUser()` behave identically regardless of which was used.
 
 *States:* idle · redirecting (Google) · working (credentials) · notice (account created, confirmation pending) · error (with the provider's own message, not a generic one).
+
+---
+
+### S-2 · Month overview
+
+Answers "whose month is finished, and who am I still waiting for". The month is the heading, with a switcher beside it. Below it is one row per client account: client, account, type, status, match rate.
+
+- **The status is the link.** It opens the screen where that status is dealt with: the upload page, the document review, or the run. The rules are in `DATA_MODEL.md` §4.10.
+- **It opens on last month**, the one being closed. If nothing is filed there, it opens on the latest month that has something.
+- **"Nothing left to answer" is worded with care.** It does not say "done", because nobody has signed the month off.
+- **Adding an account** sits in a disclosure under the list, open only when the month is empty. Choosing a client and adding one are separate steps, so a misspelt name cannot quietly become a second client.
+- **"Start September 2026"** copies the client, account and type into an empty month. It becomes a link once that month exists.
+- The month and the filters on S-9 and S-10 live in the URL, so they survive reloading, the back button and signing in.
 
 ---
 

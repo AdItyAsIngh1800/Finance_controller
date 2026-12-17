@@ -7,9 +7,12 @@ import { notFound, redirect } from 'next/navigation';
 import { Breadcrumb, PageHeading } from '@/components/app-header';
 import { AppShell } from '@/components/app-sidebar';
 import { DatasetWorkbench, type SideTotals } from '@/components/dataset-workbench';
+import { NextMonth } from '@/components/next-month';
 import { Card, PageShell, SectionHeading } from '@/components/ui';
 import { readLayout, type SavedLayout } from '@/core/adapters/columns';
 import type { RecordSide } from '@/core/types';
+import { type NamedDataset } from '@/lib/clients';
+import { periodLabel, periodParam, shiftPeriod } from '@/lib/period';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 
 /** A previous run, as listed. */
@@ -41,12 +44,17 @@ export default async function DatasetPage({
   // what it should be.
   const { data: dataset } = await client
     .from('datasets')
-    .select('id, name, domain, currency')
+    .select('id, name, domain, currency, client_id, period, clients(name)')
     .eq('id', id)
     .maybeSingle();
 
   if (dataset === null) notFound();
-  const record = dataset as { id: string; name: string; domain: string; currency: string };
+  const record = dataset as unknown as NamedDataset & {
+    readonly id: string;
+    readonly domain: string;
+    readonly currency: string;
+    readonly client_id: string | null;
+  };
 
   const [
     { count: sourceCount },
@@ -54,6 +62,7 @@ export default async function DatasetPage({
     { data: runs },
     { data: sideTotals },
     { data: layouts },
+    { data: next },
   ] = await Promise.all([
     client.from('source_records').select('id', { count: 'exact', head: true }).eq('dataset_id', id).is('superseded_at', null),
     client.from('ledger_entries').select('id', { count: 'exact', head: true }).eq('dataset_id', id).is('superseded_at', null),
@@ -72,7 +81,21 @@ export default async function DatasetPage({
       // ponytail: the latest 200 are plenty for one practice's banks. Look up by
       // heading instead if anyone collects more.
       .limit(200),
+    // The same account next month, if it has been started. `ilike` would treat
+    // % and _ in a name as wildcards, so names are compared below instead.
+    record.client_id === null || record.period === null
+      ? { data: null }
+      : client
+          .from('datasets')
+          .select('id, name')
+          .eq('client_id', record.client_id)
+          .eq('domain', record.domain)
+          .eq('period', shiftPeriod(record.period, 1)),
   ]);
+  const nextId =
+    ((next ?? []) as { id: string; name: string }[]).find(
+      (other) => other.name.toLowerCase() === record.name.toLowerCase(),
+    )?.id ?? null;
 
   const totals: Partial<Record<RecordSide, SideTotals>> = {};
   for (const row of (sideTotals ?? []) as { side: RecordSide; in_minor: string; out_minor: string }[]) {
@@ -91,7 +114,15 @@ export default async function DatasetPage({
     <AppShell email={user?.email}>
       <PageShell width="wide">
         <Breadcrumb
-          items={[{ label: 'Datasets', href: '/datasets' }, { label: record.name }]}
+          items={[
+            {
+              label: record.period === null ? 'Overview' : periodLabel(record.period),
+              href:
+                record.period === null ? '/datasets' : `/datasets?month=${periodParam(record.period)}`,
+            },
+            ...(record.clients === null ? [] : [{ label: record.clients.name }]),
+            { label: record.name },
+          ]}
         />
 
         <div className="mt-3">
@@ -99,6 +130,11 @@ export default async function DatasetPage({
             title={record.name}
             description={
               <span className="inline-flex flex-wrap items-center gap-2">
+                {record.clients !== null && record.period !== null && (
+                  <span className="mr-1">
+                    {record.clients.name}, {periodLabel(record.period)}
+                  </span>
+                )}
                 <span className="rounded-control border border-rule bg-paper-sunk px-2 py-0.5 font-mono text-[11px] uppercase tracking-wider text-ink-muted">
                   {record.domain}
                 </span>
@@ -107,6 +143,13 @@ export default async function DatasetPage({
                 </span>
               </span>
             }
+            {...(record.period === null
+              ? {}
+              : {
+                  actions: (
+                    <NextMonth datasetId={record.id} period={record.period} nextId={nextId} />
+                  ),
+                })}
           />
         </div>
 
@@ -118,6 +161,7 @@ export default async function DatasetPage({
             ledgerCount={ledgerCount ?? 0}
             totals={totals}
             savedLayouts={savedLayouts}
+            period={record.period}
           />
         </div>
 

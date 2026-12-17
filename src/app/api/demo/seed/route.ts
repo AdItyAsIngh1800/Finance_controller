@@ -19,6 +19,7 @@
  * @module
  */
 
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import { generateBankDataset } from '@/core/generate/bank';
 import { generateSettlementDataset } from '@/core/generate/settlement';
@@ -28,11 +29,36 @@ import type { Domain } from '@/core/types';
 import { replaceCsvSide, runReconciliation } from '@/lib/pipeline';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 
-/** Human-readable dataset names. */
+/** The made-up client that demo data belongs to. */
+const DEMO_CLIENT = 'Demo client';
+
+/** The month the generated records start in. Some run into the next. */
+const DEMO_PERIOD = '2026-07-01';
+
+/** Account names, as an accountant would write them. */
 const DATASET_NAMES: Readonly<Record<Domain, string>> = {
-  settlement: 'Demo — processor settlements',
-  bank: 'Demo — bank statement',
+  settlement: 'Processor settlements',
+  bank: 'Bank statement',
 };
+
+/**
+ * Finds a row or adds it.
+ *
+ * Loading the demo twice reuses the first one: the same account cannot exist
+ * twice in a month, and replacing its files gives the same result.
+ */
+async function findOrAdd(
+  client: SupabaseClient,
+  table: 'clients' | 'datasets',
+  row: Readonly<Record<string, string>>,
+): Promise<string> {
+  const found = await client.from(table).select('id').match(row).maybeSingle();
+  if (found.error !== null) throw new Error(found.error.message);
+  if (found.data !== null) return (found.data as { id: string }).id;
+  const added = await client.from(table).insert(row).select('id').single();
+  if (added.error !== null) throw new Error(added.error.message);
+  return (added.data as { id: string }).id;
+}
 
 export async function POST(request: Request): Promise<NextResponse> {
   const user = await getCurrentUser();
@@ -51,19 +77,22 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   const client = await createClient();
 
-  const { data: created, error: datasetError } = await client
-    .from('datasets')
-    .insert({ user_id: user.id, name: DATASET_NAMES[domain], domain })
-    .select('id')
-    .single();
-
-  if (datasetError !== null || created === null) {
+  let datasetId: string;
+  try {
+    const clientId = await findOrAdd(client, 'clients', { user_id: user.id, name: DEMO_CLIENT });
+    datasetId = await findOrAdd(client, 'datasets', {
+      user_id: user.id,
+      client_id: clientId,
+      name: DATASET_NAMES[domain],
+      domain,
+      period: DEMO_PERIOD,
+    });
+  } catch (cause) {
     return NextResponse.json(
-      { error: `Could not create the dataset: ${datasetError?.message ?? 'no row returned'}` },
+      { error: `Could not create the demo: ${cause instanceof Error ? cause.message : String(cause)}` },
       { status: 500 },
     );
   }
-  const datasetId = (created as { id: string }).id;
 
   try {
     await replaceCsvSide(client, { datasetId, side: 'source', records: dataset.source });

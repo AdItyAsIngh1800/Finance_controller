@@ -21,7 +21,7 @@ import { useState } from 'react';
 import { isAppLayout, type FileLayout, type SavedLayout } from '@/core/adapters/columns';
 import { parseGrid } from '@/core/adapters/csv';
 import { toMinor } from '@/core/money';
-import type { RecordSide } from '@/core/types';
+import type { IsoDate, RecordSide } from '@/core/types';
 import { isSpreadsheet, readSpreadsheet, type SheetText } from '@/lib/spreadsheet';
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from '@/lib/upload-limit';
 import { ColumnMatcher, type OtherSide } from './column-matcher';
@@ -38,6 +38,7 @@ interface RowError {
 interface SideState {
   readonly status: 'idle' | 'uploading' | 'done' | 'error';
   readonly message?: string;
+  readonly note?: string;
   readonly rows?: readonly RowError[];
 }
 
@@ -59,6 +60,8 @@ export interface SideTotals {
 /** The fields the endpoints answer with. */
 interface Reply {
   readonly inserted?: number;
+  /** Something to say about a file that loaded, such as rows from another month. */
+  readonly note?: string | null;
   readonly status?: string;
   readonly lowConfidenceFields?: string[];
   readonly runId?: string;
@@ -95,6 +98,7 @@ export function DatasetWorkbench({
   ledgerCount,
   totals,
   savedLayouts,
+  period,
 }: {
   readonly datasetId: string;
   /** Determines whether documents can be read, or only CSV accepted. */
@@ -105,6 +109,8 @@ export function DatasetWorkbench({
   readonly totals: Readonly<Partial<Record<RecordSide, SideTotals>>>;
   /** Column choices confirmed before, per side. */
   readonly savedLayouts: Readonly<Record<RecordSide, readonly SavedLayout[]>>;
+  /** The month being reconciled, or `null` for a dataset that has none. */
+  readonly period: IsoDate | null;
 }) {
   // Only settlement statements can be read as documents. Rather than accept a
   // PDF and reject it after upload, the control does not offer one — a file
@@ -216,7 +222,13 @@ export function DatasetWorkbench({
     }
 
     setPending(null);
-    setFor(side, { status: 'done', message: `${payload.inserted ?? 0} records loaded.` });
+    setFor(side, {
+      status: 'done',
+      message: `${payload.inserted ?? 0} records loaded.`,
+      // Files in the app's own layout skip the preview, so this is the only
+      // place their out-of-month rows are mentioned.
+      ...(payload.note ? { note: payload.note } : {}),
+    });
     router.refresh();
   };
 
@@ -284,6 +296,7 @@ export function DatasetWorkbench({
           sheets={pending.sheets}
           saved={savedLayouts[pending.side]}
           other={otherSide(pending.side)}
+          period={period}
           busy={pendingState.status === 'uploading'}
           onLoad={(text, layout) => void upload(pending.side, asCsv(text), layout)}
           onCancel={() => setPending(null)}
@@ -414,6 +427,11 @@ function UploadPanel({
 
       {state.status === 'done' && (
         <p className="mt-3 text-xs leading-relaxed text-settled">{state.message}</p>
+      )}
+      {state.note !== undefined && (
+        <Notice tone="warning" className="mt-2">
+          <p className="text-xs">{state.note}</p>
+        </Notice>
       )}
     </Card>
   );

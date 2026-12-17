@@ -22,6 +22,8 @@
 ```
 auth.users (Supabase managed)
     │
+    ├──< clients
+    │       │
     └──< datasets ─────────────────────────────┐
             │                                  │
             ├──< documents ──< extractions     │
@@ -35,7 +37,8 @@ auth.users (Supabase managed)
                                    └──< exceptions
 ```
 
-- A **dataset** is one reconciliation context: a domain, two sides of records, and a history of runs.
+- A **client** is one business whose books are kept.
+- A **dataset** is one client's account for one calendar month: a domain, two sides of records, and a history of runs.
 - **documents** are uploaded files; **extractions** are what the model read out of them, pending or promoted.
 - **source_records** (external truth) and **ledger_entries** (internal truth) are the two sides. Both use the normalized shape.
 - A **recon_run** is one execution of the engine, producing **matches** and **exceptions**.
@@ -123,10 +126,17 @@ toward the match rate; the other four are blocking and do not. The mapping is
 |---|---|---|
 | `id` | `uuid` PK | `gen_random_uuid()` |
 | `user_id` | `uuid` FK → `auth.users` | RLS key |
-| `name` | `text` | User-supplied |
+| `client_id` | `uuid` | With `user_id`, FK → `clients (id, user_id)`. No cascade: a client that has datasets cannot be deleted |
+| `name` | `text` | The account, such as `HDFC current` |
+| `period` | `date` | The first day of the month |
 | `domain` | `domain` | Immutable after creation |
 | `currency` | `char(3)` | Default `INR`; single currency per dataset by design |
 | `created_at` | `timestamptz` | |
+
+- The same client, account, domain and month cannot exist twice, ignoring capitals.
+- **The link to a client includes the owner.** Postgres does not apply RLS when it checks a foreign key, so a link on `client_id` alone would accept another user's client.
+- `client_id` and `period` are both set or both empty. Empty means the dataset was made before clients existed; the overview lists those separately in every month.
+- A month holds files, not only dates inside it. Rows dated outside the month are pointed out and still loaded, because a payment that crosses the month-end is real.
 
 ### 4.2 `documents`
 | Column | Type | Notes |
@@ -242,6 +252,7 @@ These writes touch many rows and must never be half-done, so each is one databas
 | `decide_matches(matches, status)` | Accepts, rejects or reopens one suggestion or many, all or none. Never touches `auto` |
 | `pair_records(exception, pairs)` | Saves hand-made pairs from a contested group. Refuses records outside the group or already matched |
 | `refresh_run_totals(run)` | Recounts a run from its rows. Called by the two above |
+| `month_overview(month)` | Read only. One row per dataset with what the overview needs: files loaded, documents waiting, the latest run and what is still open in it |
 | `dataset_side_totals(dataset)` | Read only. Money in and out on each side, shown beside a new file before it loads |
 
 > Reads have the opposite hazard. Supabase returns at most 1,000 rows per request and says nothing when there were more, so any read that can exceed that goes through `fetchAll` or `fetchByIds` (`src/lib/supabase/query.ts`).
@@ -258,6 +269,28 @@ Which column is which, remembered for the next file with the same headings. It b
 | `updated_at` | `timestamptz` | |
 
 It holds headings and column numbers, never rows. A remembered date order is overridden when a new file proves a different one.
+
+### 4.10 `clients`
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `uuid` PK | |
+| `user_id` | `uuid` FK → `auth.users` | RLS key. Unique with `id`, which is what `datasets` links to |
+| `name` | `text` | Trimmed, up to 120 characters. Unique per user, ignoring capitals |
+| `created_at` | `timestamptz` | |
+
+**An account's status is worked out, never stored**, so it cannot go stale. `month_overview` returns the facts and `datasetStatus` (`src/lib/dataset-status.ts`) applies the first rule that fits:
+
+| Order | Status | When |
+|---|---|---|
+| 1 | 2 documents to check | A document was read but not confirmed or discarded |
+| 2 | Needs files | Either side is empty |
+| 3 | Ready to reconcile | Both sides are loaded and there is no run |
+| 4 | Files changed since last run | A current row is newer than the latest run |
+| 5 | 4 to answer | The latest run has suggestions waiting or unresolved exceptions |
+| 6 | Nothing left to answer | None of the above |
+
+The last one is not a sign-off. Nobody has approved the month; there is only nothing open.
 
 ---
 

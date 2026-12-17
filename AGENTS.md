@@ -57,3 +57,9 @@ alternatives, no preamble, no explanation of why that message was chosen.
 
 Split unrelated changes into separate atomic commits — one commit per logical
 reason someone might revert it.
+
+## 4. Work on a branch, never on `main`
+
+Every change goes on a branch and reaches `main` through a pull request. Never
+commit to `main`, push to it, or merge the pull request: the owner reviews and
+merges, and merging deploys the site.

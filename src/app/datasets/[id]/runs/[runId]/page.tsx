@@ -25,6 +25,7 @@ import { EXCEPTION_SEVERITY, MATCH_TIERS, SEVERITY_RANK, type ExceptionType, typ
 import { Card, PageShell, SectionHeading } from '@/components/ui';
 import { decodeFromJsonb, readMinorColumn } from '@/lib/serialize';
 import { fetchAll, fetchByIds } from '@/lib/supabase/query';
+import { datasetLabel, type NamedDataset } from '@/lib/clients';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 
 /** Human-readable name for each tier. */
@@ -125,7 +126,7 @@ export default async function RunPage({
   };
 
   const [{ data: dataset }, matches, rows, { data: runHistory }] = await Promise.all([
-    client.from('datasets').select('name, domain').eq('id', id).maybeSingle(),
+    client.from('datasets').select('name, domain, period, clients(name)').eq('id', id).maybeSingle(),
     // `source_record_ids` comes back too: the reconciled *value* is the sum of
     // the amounts behind the matches, and there is no stored total to read.
     fetchAll<MatchRow>((from, to) =>
@@ -428,7 +429,8 @@ export default async function RunPage({
         });
 
   const params_ = summary.params;
-  const datasetName = (dataset as { name?: string } | null)?.name ?? 'Dataset';
+  const datasetName =
+    dataset === null ? 'Dataset' : datasetLabel(dataset as unknown as NamedDataset);
   const datasetDomain = (dataset as { domain?: string } | null)?.domain ?? 'settlement';
 
   /*
@@ -457,7 +459,7 @@ export default async function RunPage({
       <PageShell width="wide">
         <Breadcrumb
           items={[
-            { label: 'Datasets', href: '/datasets' },
+            { label: 'Overview', href: '/datasets' },
             { label: datasetName, href: `/datasets/${id}` },
             { label: summary.created_at.slice(0, 16).replace('T', ' ') },
           ]}
