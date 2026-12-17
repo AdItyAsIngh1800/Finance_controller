@@ -51,7 +51,7 @@ The product supports two domains against one shared engine:
 ## 4. Core User Flow
 
 1. **Sign in** with Google.
-2. **Create a dataset** and pick a domain (settlement or bank).
+2. **Add a client's account** for a month, and pick a domain (settlement or bank).
 3. **Upload sources** — CSVs directly, or PDFs/images that Stage 1 extracts.
 4. **Review low-confidence extractions.** Anything the model was unsure about is quarantined here and requires human confirmation before it enters the ledger. It is never silently guessed.
 5. **Run reconciliation.** Get a match rate and an exception queue grouped by type.
