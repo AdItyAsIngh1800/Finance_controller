@@ -16,11 +16,20 @@
  */
 
 import { redirect } from 'next/navigation';
+import { deleteClient } from '@/app/actions/datasets';
 import { AppShell } from '@/components/app-sidebar';
 import { Card, Notice, PageShell, SectionHeading } from '@/components/ui';
 import { formatMinor } from '@/core/money';
 import { DEFAULT_RECON_PARAMS } from '@/core/reconcile/config';
+import { fetchAll } from '@/lib/supabase/query';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
+
+/** A client, and how many datasets it has. */
+interface ClientRow {
+  readonly id: string;
+  readonly name: string;
+  readonly datasets: readonly { readonly count: number }[];
+}
 
 /** One label-and-value line. */
 function Row({
@@ -63,9 +72,17 @@ export default async function SettingsPage() {
   if (user === null) redirect('/signin?next=%2Fsettings');
 
   const client = await createClient();
-  const { count } = await client
-    .from('datasets')
-    .select('id', { count: 'exact', head: true });
+  const [{ count }, clients] = await Promise.all([
+    client.from('datasets').select('id', { count: 'exact', head: true }),
+    fetchAll<ClientRow>((from, to) =>
+      client
+        .from('clients')
+        .select('id, name, datasets(count)')
+        .order('name')
+        .order('id')
+        .range(from, to),
+    ),
+  ]);
 
   const params = DEFAULT_RECON_PARAMS;
 
@@ -91,6 +108,46 @@ export default async function SettingsPage() {
             </dl>
           </Card>
         </section>
+
+        {clients.length > 0 && (
+          <section className="mt-10">
+            <SectionHeading>Clients</SectionHeading>
+            <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
+              A client can be deleted once it has no datasets, so one click cannot remove a year of
+              work.
+            </p>
+            <Card className="mt-3 px-5 py-1">
+              <ul>
+                {clients.map((row) => {
+                  const held = row.datasets[0]?.count ?? 0;
+                  return (
+                    <li
+                      key={row.id}
+                      className="flex items-center justify-between gap-4 border-b border-rule py-3 text-sm last:border-0"
+                    >
+                      <span className="min-w-0 break-words">{row.name}</span>
+                      {held > 0 ? (
+                        <span className="shrink-0 text-xs text-ink-muted">
+                          {held} dataset{held === 1 ? '' : 's'}
+                        </span>
+                      ) : (
+                        <form action={deleteClient}>
+                          <input type="hidden" name="clientId" value={row.id} />
+                          <button
+                            type="submit"
+                            className="shrink-0 rounded-sm text-xs text-ink-muted underline underline-offset-2 transition-colors duration-150 ease-ui hover:text-unaccounted"
+                          >
+                            Delete<span className="sr-only"> {row.name}</span>
+                          </button>
+                        </form>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </Card>
+          </section>
+        )}
 
         <section className="mt-10">
           <SectionHeading>Matching thresholds</SectionHeading>
