@@ -32,7 +32,7 @@ interface Column {
 
 const SETTLEMENT_COLUMNS: readonly Column[] = [
   { name: 'order_ref', required: true, note: 'The reference matching runs on. Fuzzy matching tolerates about one character in eight.' },
-  { name: 'txn_date', required: true, note: 'ISO date. Compared within the ±3 day window.' },
+  { name: 'txn_date', required: true, note: 'Year-first date, 2026-08-31. Compared within the ±3 day window.' },
   { name: 'net', required: true, note: 'What actually settled, in major units. Rejected outright if it carries more than two decimal places rather than silently rounded.' },
   { name: 'record_id', required: false, note: 'Your own identifier, carried through untouched so a finding can be traced back.' },
   { name: 'commission', required: false, note: 'Itemised fee. Surfaces in the evidence table on an exception.' },
@@ -44,7 +44,7 @@ const SETTLEMENT_COLUMNS: readonly Column[] = [
 ];
 
 const BANK_COLUMNS: readonly Column[] = [
-  { name: 'txn_date', required: true, note: 'ISO date.' },
+  { name: 'txn_date', required: true, note: 'Year-first date, 2026-08-31.' },
   { name: 'reference', required: true, note: 'The reference matching runs on.' },
   { name: 'debit', required: true, note: 'Money out. Negated at the adapter boundary, so the engine never reasons about debit and credit.' },
   { name: 'credit', required: true, note: 'Money in. Exactly one of debit and credit is filled per row.' },
@@ -96,9 +96,8 @@ export default function FormatsPage() {
       <PageShell>
         <h1 className="text-3xl font-semibold sm:text-4xl">What it reads</h1>
         <p className="prose-measure mt-4 text-sm leading-relaxed text-ink-muted">
-          Two file shapes and two document types, described exactly. Column names are matched
-          case-insensitively and extra columns are ignored, so an export with more in it than this
-          still loads.
+          CSV and Excel exports from a bank, a payment processor or your books, and scanned
+          settlement statements. If the columns are not ones it knows, it asks you which is which.
         </p>
 
         {/*
@@ -119,45 +118,59 @@ export default function FormatsPage() {
         </Card>
 
         <section className="mt-12">
-          <SectionHeading>Processor settlement, CSV</SectionHeading>
+          <SectionHeading>Your own exports</SectionHeading>
           <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
-            The primary domain. One row per settled payout, with fees itemised where the processor
-            provides them.
+            CSV, tab-separated text and .xlsx, up to 4 MB. No model is involved. You see a preview
+            before anything loads: which column is which, the money in and out, the first rows, and
+            any lines left out. If a date such as 01/08/26 could be read two ways, it asks.
+          </p>
+          <p className="prose-measure mt-4 text-sm leading-relaxed text-ink-muted">
+            Razorpay&rsquo;s Settlement Recon and Combined reports are recognised from their
+            headings. That was tested on the samples Razorpay publishes, not on a live
+            account&rsquo;s export. For banks, common column names are suggested and you correct the
+            rest. Your choices are remembered for the next file with the same headings.
+          </p>
+          <p className="prose-measure mt-4 text-sm leading-relaxed text-ink-muted">
+            If any row cannot be read, nothing loads and you get the line numbers. Older .xls
+            workbooks have to be saved as .xlsx first.
+          </p>
+        </section>
+
+        <section className="mt-12">
+          <SectionHeading>Processor settlement, the app&rsquo;s own layout</SectionHeading>
+          <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
+            A file with these headings loads straight away, with no preview. One row per settled
+            payout, with fees itemised where the processor provides them.
           </p>
           <Columns columns={SETTLEMENT_COLUMNS} />
         </section>
 
         <section className="mt-12">
-          <SectionHeading>Bank statement, CSV</SectionHeading>
+          <SectionHeading>Bank statement, the app&rsquo;s own layout</SectionHeading>
           <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
-            One row per line on the statement, in the debit-and-credit column layout Indian banks
-            export. The same engine reconciles it, with no changes: the adapter normalises both
+            One row per line on the statement, with debits and credits in separate columns. The same
+            engine reconciles it, with no changes: the adapter normalises both
             domains before matching begins.
           </p>
           <Columns columns={BANK_COLUMNS} />
         </section>
 
         <section className="mt-12">
-          <SectionHeading>Ledger, CSV</SectionHeading>
+          <SectionHeading>Your books</SectionHeading>
           <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
-            Your own side takes the same shape as the external side it is being compared against, so
-            a settlement dataset expects a settlement-shaped ledger and a bank dataset a
-            bank-shaped one. That is a simplification: a real ledger export looks like neither, and
-            mapping arbitrary column names onto these is the obvious next piece of work.
+            Read the same way as the other side. In your books a debit to the bank account is money
+            in, the reverse of a bank statement, so that is how the columns are filled in. Check it
+            against the totals in the preview.
           </p>
         </section>
 
         <section className="mt-12">
           <SectionHeading>Scanned documents</SectionHeading>
           <p className="prose-measure mt-3 text-sm leading-relaxed text-ink-muted">
-            PDF, PNG, JPEG, WebP and HEIC, up to 15 MB. These are the only files a model ever sees.
+            PDF, PNG, JPEG, WebP and HEIC, up to 4 MB. These are the only files a model ever sees.
             Each field comes back with a confidence score, and anything below 0.85 is held in a
             review queue rather than written to the ledger. A bad scan degrades into work for a person,
             never into a plausible wrong number.
-          </p>
-          <p className="prose-measure mt-4 text-sm leading-relaxed text-ink-muted">
-            CSV uploads are capped at 10 MB and are parsed deterministically, with no model
-            involved at any point.
           </p>
         </section>
 

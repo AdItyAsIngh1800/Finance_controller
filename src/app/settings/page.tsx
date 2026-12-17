@@ -140,7 +140,7 @@ export default async function SettingsPage() {
               <Row
                 label="What is stored"
                 value="Files, records, results"
-                detail="The statement or CSV you upload, the records parsed or extracted from it, and the output of each reconciliation run."
+                detail="The statement or CSV you upload, the records parsed or extracted from it, and the output of each reconciliation run. The column headings of files you match by hand are kept too, so the next one starts filled in."
               />
               <Row
                 label="Who can read it"
@@ -150,7 +150,7 @@ export default async function SettingsPage() {
               <Row
                 label="Deleting a dataset"
                 value="Immediate, irreversible"
-                detail="Removes the uploaded files from storage first, then the dataset row; every record, run, match and exception is removed with it by cascade. No copy is kept."
+                detail="Removes the uploaded files from storage first, then the dataset row; every record, run, match and exception is removed with it by cascade. No copy is kept. Remembered column headings belong to your account rather than a dataset, so they stay."
               />
               <Row
                 label="Automatic expiry"
