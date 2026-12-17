@@ -83,6 +83,16 @@ export function isSpreadsheet(fileName: string): boolean {
  * @throws {Error} With a message fit to show, if the file cannot be used.
  */
 export async function readSpreadsheet(file: File): Promise<readonly SheetText[]> {
+  // Some bank portals give tab-separated text an .xls name, which Excel opens
+  // without complaint. Real workbooks start with a zip or an OLE signature.
+  const [first, second] = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+  const isWorkbook = (first === 0x50 && second === 0x4b) || (first === 0xd0 && second === 0xcf);
+  if (!isWorkbook) {
+    const text = await file.text();
+    // Others save a web page under that name. It has no columns to split.
+    if (!/^\s*</.test(text)) return [{ name: file.name, text }];
+  }
+
   // Loaded on demand, so people who upload CSV never download the Excel reader.
   const { default: readXlsxFile } = await import('read-excel-file/browser');
   let sheets;
