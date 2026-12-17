@@ -1,5 +1,6 @@
 /**
- * Dataset list and creation (docs/DESIGN.md §S-2).
+ * The month overview: every client's accounts, and what each still needs
+ * (docs/DESIGN.md §S-2).
  *
  * Every query on this page runs as the signed-in user, so Row-Level Security —
  * not this component — is what determines which rows come back. The list is
@@ -12,56 +13,25 @@ import { revalidatePath } from 'next/cache';
 import { PageHeading } from '@/components/app-header';
 import { AppShell } from '@/components/app-sidebar';
 import { DeleteDataset } from '@/components/delete-dataset';
+import { NewDatasetForm } from '@/components/new-dataset-form';
+import { NextMonth } from '@/components/next-month';
 import { SeedDemo } from '@/components/seed-demo';
-import {
-  Button,
-  Card,
-  EmptyState,
-  Field,
-  Notice,
-  PageShell,
-  SectionHeading,
-  SelectField,
-} from '@/components/ui';
+import { Card, EmptyState, PageShell, SectionHeading } from '@/components/ui';
+import { UrlSelect } from '@/components/url-select';
+import type { Domain, IsoDate } from '@/core/types';
+import { loadClients, loadPeriods } from '@/lib/clients';
+import { datasetStatus, type OverviewRow, type StatusTone } from '@/lib/dataset-status';
 import { deleteDatasetFiles } from '@/lib/pipeline';
+import {
+  parsePeriod,
+  periodChoices,
+  periodLabel,
+  periodParam,
+  shiftPeriod,
+  todayInIndia,
+} from '@/lib/period';
 import { fetchAll } from '@/lib/supabase/query';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
-import { isDomain } from '@/core/taxonomy';
-
-/** A dataset row as listed on this page. */
-interface DatasetRow {
-  readonly id: string;
-  readonly name: string;
-  readonly domain: string;
-  readonly currency: string;
-  readonly created_at: string;
-}
-
-/**
- * Creates a dataset owned by the signed-in user.
- *
- * `user_id` is taken from the verified session rather than the form, so a
- * crafted request cannot attribute a dataset to someone else. The RLS
- * `with check` clause enforces the same thing at the database level.
- */
-async function createDataset(formData: FormData): Promise<void> {
-  'use server';
-
-  const user = await getCurrentUser();
-  if (user === null) throw new Error('Not signed in.');
-
-  const name = String(formData.get('name') ?? '').trim();
-  const domain = String(formData.get('domain') ?? '');
-
-  if (name.length === 0) throw new Error('Dataset name is required.');
-  if (!isDomain(domain)) throw new Error(`Unsupported domain: ${domain}`);
-
-  const supabase = await createClient();
-  const { error } = await supabase.from('datasets').insert({ user_id: user.id, name, domain });
-  if (error !== null) throw new Error(`Could not create dataset: ${error.message}`);
-
-  revalidatePath('/datasets');
-}
 
 /**
  * Deletes a dataset and everything belonging to it.
@@ -95,273 +65,250 @@ async function deleteDataset(formData: FormData): Promise<void> {
   revalidatePath('/datasets');
 }
 
-/** The most recent run of one dataset, as the list needs it. */
-interface LatestRun {
-  readonly id: string;
-  readonly dataset_id: string;
-  readonly match_rate: number;
-  readonly suggested_count: number;
-  readonly exception_count: number;
-  readonly created_at: string;
-}
+/** What each kind of dataset is called here. */
+const TYPE_LABELS: Readonly<Record<Domain, string>> = {
+  bank: 'Bank',
+  settlement: 'Settlement',
+};
 
-/**
- * The latest result for a dataset, or an invitation to produce one.
- *
- * The match rate links directly to its run. Deliberately not a second link to
- * the dataset: two links a few pixels apart, one going to a summary and one to
- * a detail, is how a reader ends up on the wrong screen.
- */
-function LatestResult({ run, datasetId }: { readonly run?: LatestRun; readonly datasetId: string }) {
-  if (run === undefined) {
-    return (
-      <Link href={`/datasets/${datasetId}`} className="text-xs text-ink-muted underline underline-offset-2">
-        Not run yet
-      </Link>
-    );
-  }
+const TONE_CLASSES: Readonly<Record<StatusTone, string>> = {
+  waiting: 'bg-paper-sunk text-ink-muted',
+  action: 'bg-undecided-wash text-undecided',
+  done: 'bg-settled-wash text-settled',
+};
+
+/** An account's status, linking to the screen where it is dealt with. */
+function Status({ row }: { readonly row: OverviewRow }) {
+  const status = datasetStatus(row);
   return (
     <Link
-      href={`/datasets/${datasetId}/runs/${run.id}`}
-      className="group inline-flex items-baseline gap-2 underline-offset-2 hover:underline"
+      href={status.href}
+      className={`inline-block rounded-control px-2 py-1 text-xs font-medium underline-offset-2 hover:underline ${TONE_CLASSES[status.tone]}`}
     >
-      <span className="font-mono text-sm text-accent-strong">
-        {(run.match_rate * 100).toFixed(1)}%
-      </span>
-      <span className="text-xs text-ink-muted">
-        {run.exception_count} {run.exception_count === 1 ? 'exception' : 'exceptions'}
-        {run.suggested_count > 0 && ` · ${run.suggested_count} waiting`}
-      </span>
+      {status.label}
     </Link>
   );
 }
 
-export default async function DatasetsPage() {
-  const user = await getCurrentUser();
-  const supabase = await createClient();
-  const [{ data, error }, runs] = await Promise.all([
-    supabase
-      .from('datasets')
-      .select('id, name, domain, currency, created_at')
-      .order('created_at', { ascending: false }),
-    // Newest first, then reduced to one per dataset below. Fetching every run
-    // and picking in memory is one round trip; a per-dataset query would be N.
-    fetchAll<LatestRun>((from, to) =>
-      supabase
-        .from('recon_runs')
-        .select('id, dataset_id, match_rate, suggested_count, exception_count, created_at')
-        .order('created_at', { ascending: false })
-        .order('id')
-        .range(from, to),
-    ),
-  ]);
-
-  const datasets = (data ?? []) as DatasetRow[];
-
-  /*
-   * The latest run for each dataset, so the list can link straight to a result.
-   *
-   * Reaching a reconciliation used to take three navigations — list, dataset,
-   * run — even though the run is what a reviewer opened the app to see. With
-   * the figure and a direct link on the row, the common case is one.
-   */
-  const latestRun = new Map<string, LatestRun>();
-  for (const row of runs) {
-    if (!latestRun.has(row.dataset_id)) latestRun.set(row.dataset_id, row);
+/** The latest run's match rate, linking to the run. */
+function Matched({ row }: { readonly row: OverviewRow }) {
+  if (row.run_id === null || row.match_rate === null) {
+    return <span className="text-xs text-ink-muted">Not run yet</span>;
   }
-
   return (
-    <AppShell email={user?.email}>
-      <PageShell>
-        <PageHeading
-          title="Datasets"
-          description="Each dataset pairs one external source — a processor settlement or a bank statement — with the ledger it should agree with."
-        />
+    <Link
+      href={`/datasets/${row.dataset_id}/runs/${row.run_id}`}
+      className="font-mono text-sm text-accent-strong underline-offset-2 hover:underline"
+    >
+      {(row.match_rate * 100).toFixed(1)}%
+    </Link>
+  );
+}
 
-        <Card className="mt-7 p-4 sm:p-5">
-          <form action={createDataset} className="grid gap-4 sm:grid-cols-[1fr_auto_auto] sm:items-end">
-            <Field
-              label="Name"
-              name="name"
-              required
-              placeholder="August settlements"
-              autoComplete="off"
-            />
-            <SelectField label="Domain" name="domain" defaultValue="settlement">
-              <option value="settlement">Settlement</option>
-              <option value="bank">Bank</option>
-            </SelectField>
-            <Button type="submit" variant="primary" className="w-full sm:w-auto">
-              Create dataset
-            </Button>
-          </form>
-        </Card>
-
-        {error !== null && (
-          <Notice tone="error" className="mt-6">
-            Could not load datasets: {error.message}
-          </Notice>
-        )}
-
-        {error === null && datasets.length === 0 && (
-          <div className="mt-8">
-            <EmptyState title="No datasets yet" action={<SeedDemo />}>
-              Create one above to upload a settlement report or bank statement alongside your
-              ledger — or start from prepared data with known discrepancies already planted.
-            </EmptyState>
-          </div>
-        )}
-
-        {datasets.length > 0 && (
-          <section className="mt-10">
-            <SectionHeading
-              trailing={
-                <span className="font-mono text-xs text-ink-muted">
-                  {datasets.length} total
-                </span>
-              }
-            >
-              Your datasets
-            </SectionHeading>
-
-            {/*
-              Two renderings of the same rows.
-
-              A reconciliation table cannot usefully compress to a phone: the
-              columns are already at their minimum legible width. Rather than
-              scroll it sideways, below `md` each row is restated as a card,
-              which keeps every field readable and the whole list scannable in
-              one direction. The table markup is preserved above that width,
-              where column alignment is what makes the list scannable at all.
-            */}
-            <ul className="mt-3 grid gap-3 md:hidden">
-              {datasets.map((dataset) => (
-                <li key={dataset.id}>
-                  <Card className="p-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <Link
-                        href={`/datasets/${dataset.id}`}
-                        className="text-sm font-medium underline-offset-2 hover:underline"
-                      >
-                        {dataset.name}
-                      </Link>
-                      <DeleteDataset
-                        datasetId={dataset.id}
-                        name={dataset.name}
-                        action={deleteDataset}
-                      />
-                    </div>
-                    <div className="mt-3">
-                      <LatestResult
-                        datasetId={dataset.id}
-                        {...(latestRun.has(dataset.id) ? { run: latestRun.get(dataset.id) } : {})}
-                      />
-                    </div>
-                    <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
-                      <Meta label="Domain">{dataset.domain}</Meta>
-                      <Meta label="Currency" mono>
-                        {dataset.currency}
-                      </Meta>
-                      <Meta label="Created" mono>
-                        {dataset.created_at.slice(0, 10)}
-                      </Meta>
-                    </dl>
-                  </Card>
-                </li>
-              ))}
-            </ul>
-
-            <div className="mt-3 hidden md:block">
-              <Card className="overflow-hidden">
-                <table className="w-full border-collapse text-sm">
-                  <thead>
-                    <tr className="border-b border-rule bg-paper-sunk/60 text-left">
-                      <th scope="col" className="px-4 py-2.5 font-medium text-ink-muted">
-                        Name
-                      </th>
-                      <th scope="col" className="px-4 py-2.5 font-medium text-ink-muted">
-                        Domain
-                      </th>
-                      <th scope="col" className="px-4 py-2.5 font-medium text-ink-muted">
-                        Currency
-                      </th>
-                      <th scope="col" className="px-4 py-2.5 font-medium text-ink-muted">
-                        Latest run
-                      </th>
-                      <th scope="col" className="px-4 py-2.5 font-medium text-ink-muted">
-                        Created
-                      </th>
-                      <th scope="col" className="px-4 py-2.5 font-medium">
-                        <span className="sr-only">Actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {datasets.map((dataset) => (
-                      <tr
-                        key={dataset.id}
-                        className="border-b border-rule transition-colors duration-150 ease-ui last:border-0 hover:bg-paper-sunk/50"
-                      >
-                        <td className="px-4 py-2.5">
-                          <Link
-                            href={`/datasets/${dataset.id}`}
-                            className="font-medium underline-offset-2 hover:underline"
-                          >
-                            {dataset.name}
-                          </Link>
-                        </td>
-                        <td className="px-4 py-2.5 text-ink-muted">{dataset.domain}</td>
-                        <td className="px-4 py-2.5 font-mono">{dataset.currency}</td>
-                        <td className="px-4 py-2.5">
-                          <LatestResult
-                            datasetId={dataset.id}
-                            {...(latestRun.has(dataset.id)
-                              ? { run: latestRun.get(dataset.id) }
-                              : {})}
-                          />
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-ink-muted">
-                          {dataset.created_at.slice(0, 10)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <DeleteDataset
-                            datasetId={dataset.id}
-                            name={dataset.name}
-                            action={deleteDataset}
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </Card>
-            </div>
-          </section>
-        )}
-      </PageShell>
-    </AppShell>
+/** What can be done to an account from the list. */
+function Actions({ row }: { readonly row: OverviewRow }) {
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
+      {row.period !== null && (
+        <NextMonth datasetId={row.dataset_id} period={row.period} nextId={row.next_dataset_id} />
+      )}
+      <DeleteDataset datasetId={row.dataset_id} name={row.account} action={deleteDataset} />
+    </div>
   );
 }
 
 /**
- * One labelled value in the mobile card rendering of a dataset row.
+ * The accounts, one row each.
  *
- * @param props.mono - Whether the value is a figure or code, which gets the
- *   monospace face so digits stay column-aligned between stacked cards.
+ * Two renderings of the same rows. A table cannot usefully compress to a phone,
+ * so below `md` each row is restated as a card rather than scrolled sideways.
  */
-function Meta({
-  label,
-  mono = false,
-  children,
-}: {
-  readonly label: string;
-  readonly mono?: boolean;
-  readonly children: React.ReactNode;
-}) {
+function AccountList({ rows }: { readonly rows: readonly OverviewRow[] }) {
   return (
-    <div>
-      <dt className="text-[11px] uppercase tracking-wider text-ink-muted">{label}</dt>
-      <dd className={`mt-0.5 text-ink ${mono ? 'font-mono' : ''}`}>{children}</dd>
-    </div>
+    <>
+      <ul className="mt-3 grid gap-3 md:hidden">
+        {rows.map((row) => (
+          <li key={row.dataset_id}>
+            <Card className="p-4">
+              <p className="text-xs text-ink-muted">{row.client_name ?? 'No client'}</p>
+              <Link
+                href={`/datasets/${row.dataset_id}`}
+                className="text-sm font-medium underline-offset-2 hover:underline"
+              >
+                {row.account}
+              </Link>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <Status row={row} />
+                <Matched row={row} />
+                <span className="text-xs text-ink-muted">{TYPE_LABELS[row.domain]}</span>
+              </div>
+              <div className="mt-3 border-t border-rule pt-3">
+                <Actions row={row} />
+              </div>
+            </Card>
+          </li>
+        ))}
+      </ul>
+
+      <Card className="mt-3 hidden overflow-hidden md:block">
+        <table className="w-full border-collapse text-sm">
+          <thead>
+            <tr className="border-b border-rule bg-paper-sunk/60 text-left text-ink-muted">
+              <th scope="col" className="px-4 py-2.5 font-medium">Client</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Account</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Type</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Status</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">Matched</th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr
+                key={row.dataset_id}
+                className="border-b border-rule transition-colors duration-150 ease-ui last:border-0 hover:bg-paper-sunk/50"
+              >
+                <td className="px-4 py-2.5 text-ink-muted">{row.client_name ?? 'No client'}</td>
+                <td className="px-4 py-2.5">
+                  <Link
+                    href={`/datasets/${row.dataset_id}`}
+                    className="font-medium underline-offset-2 hover:underline"
+                  >
+                    {row.account}
+                  </Link>
+                </td>
+                <td className="px-4 py-2.5 text-ink-muted">{TYPE_LABELS[row.domain]}</td>
+                <td className="px-4 py-2.5"><Status row={row} /></td>
+                <td className="px-4 py-2.5"><Matched row={row} /></td>
+                <td className="px-4 py-2.5"><Actions row={row} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+    </>
+  );
+}
+
+/**
+ * The month to open on: last month, since that is the one being closed.
+ *
+ * If nothing was filed for it, the latest month that has something, so old work
+ * is not mistaken for missing work.
+ */
+function openingPeriod(today: IsoDate, inUse: readonly IsoDate[]): IsoDate {
+  const lastMonth = shiftPeriod(today, -1);
+  return inUse.includes(lastMonth) ? lastMonth : (inUse[0] ?? lastMonth);
+}
+
+export default async function DatasetsPage({
+  searchParams,
+}: {
+  readonly searchParams: Promise<Record<string, string | readonly string[] | undefined>>;
+}) {
+  const [user, supabase, params] = await Promise.all([getCurrentUser(), createClient(), searchParams]);
+  const [clients, inUse] = await Promise.all([loadClients(supabase), loadPeriods(supabase)]);
+
+  const today = todayInIndia();
+  const period = parsePeriod(params.month) ?? openingPeriod(today, inUse);
+  const periods = periodChoices(today, [...inUse, period]);
+
+  const rows = await fetchAll<OverviewRow>((from, to) =>
+    supabase
+      .rpc('month_overview', { p_period: period })
+      .order('client_name')
+      .order('account')
+      .order('dataset_id')
+      .range(from, to),
+  );
+  const accounts = rows.filter((row) => row.period !== null);
+  /** Made before clients existed. Shown in every month, so they are never lost. */
+  const unfiled = rows.filter((row) => row.period === null);
+  const done = accounts.filter((row) => datasetStatus(row).tone === 'done').length;
+  const month = periodLabel(period);
+
+  const stepClasses =
+    'rounded-control border border-rule bg-paper-raised px-2.5 py-1.5 text-xs shadow-lift-sm transition-colors duration-150 ease-ui hover:border-rule-strong';
+
+  return (
+    <AppShell email={user?.email}>
+      <PageShell width="wide">
+        <PageHeading
+          title={month}
+          description="Every client account for the month, and what each one still needs."
+          actions={
+            <nav aria-label="Month" className="flex items-center gap-2">
+              <Link
+                href={`/datasets?month=${periodParam(shiftPeriod(period, -1))}`}
+                aria-label="Previous month"
+                className={stepClasses}
+              >
+                ←
+              </Link>
+              <UrlSelect param="month" label="Month" value={periodParam(period)}>
+                {periods.map((choice) => (
+                  <option key={choice} value={periodParam(choice)}>
+                    {periodLabel(choice)}
+                  </option>
+                ))}
+              </UrlSelect>
+              <Link
+                href={`/datasets?month=${periodParam(shiftPeriod(period, 1))}`}
+                aria-label="Next month"
+                className={stepClasses}
+              >
+                →
+              </Link>
+            </nav>
+          }
+        />
+
+        {accounts.length > 0 ? (
+          <section className="mt-8">
+            <SectionHeading
+              trailing={
+                <span className="font-mono text-xs text-ink-muted">
+                  {done} of {accounts.length} with nothing left to answer
+                </span>
+              }
+            >
+              Accounts
+            </SectionHeading>
+            <AccountList rows={accounts} />
+          </section>
+        ) : (
+          <div className="mt-8">
+            <EmptyState
+              title={`No accounts for ${month}`}
+              {...(inUse.length === 0 ? { action: <SeedDemo /> } : {})}
+            >
+              {inUse.length === 0
+                ? 'Add a client’s account below, then load its statement and books. Or start from prepared data with known discrepancies already planted.'
+                : 'Add one below, or open an earlier month and start the next from there.'}
+            </EmptyState>
+          </div>
+        )}
+
+        {/* Open when there is nothing above it, because adding is then the only thing to do. */}
+        <details open={accounts.length === 0} className="mt-8">
+          <summary className="cursor-pointer text-sm font-medium">Add an account</summary>
+          <Card className="mt-3 p-4 sm:p-5">
+            <NewDatasetForm clients={clients} periods={periods} period={period} />
+          </Card>
+        </details>
+
+        {unfiled.length > 0 && (
+          <section className="mt-10">
+            <SectionHeading>Without a client or month</SectionHeading>
+            <p className="mt-1.5 text-sm text-ink-muted">
+              Made before accounts had clients. They still open and reconcile as before.
+            </p>
+            <AccountList rows={unfiled} />
+          </section>
+        )}
+      </PageShell>
+    </AppShell>
   );
 }
