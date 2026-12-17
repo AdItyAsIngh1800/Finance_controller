@@ -16,6 +16,7 @@
     "scorecard": "tsx scripts/scorecard.ts",
     "testdata": "tsx scripts/testdata/write.ts",
     "testdata:check": "tsx scripts/testdata/check.ts",
+    "testdata:database": "tsx scripts/testdata/database.ts",
     "render:documents": "tsx scripts/render-documents.ts",
     "extraction:report": "tsx scripts/extraction-report.ts",
     "grounding:report": "tsx scripts/grounding-report.ts"
