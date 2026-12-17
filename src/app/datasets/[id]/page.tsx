@@ -6,8 +6,10 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { Breadcrumb, PageHeading } from '@/components/app-header';
 import { AppShell } from '@/components/app-sidebar';
-import { DatasetWorkbench } from '@/components/dataset-workbench';
+import { DatasetWorkbench, type SideTotals } from '@/components/dataset-workbench';
 import { Card, PageShell, SectionHeading } from '@/components/ui';
+import { readLayout, type SavedLayout } from '@/core/adapters/columns';
+import type { RecordSide } from '@/core/types';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 
 /** A previous run, as listed. */
@@ -46,7 +48,13 @@ export default async function DatasetPage({
   if (dataset === null) notFound();
   const record = dataset as { id: string; name: string; domain: string; currency: string };
 
-  const [{ count: sourceCount }, { count: ledgerCount }, { data: runs }] = await Promise.all([
+  const [
+    { count: sourceCount },
+    { count: ledgerCount },
+    { data: runs },
+    { data: sideTotals },
+    { data: layouts },
+  ] = await Promise.all([
     client.from('source_records').select('id', { count: 'exact', head: true }).eq('dataset_id', id).is('superseded_at', null),
     client.from('ledger_entries').select('id', { count: 'exact', head: true }).eq('dataset_id', id).is('superseded_at', null),
     client
@@ -55,7 +63,27 @@ export default async function DatasetPage({
       .eq('dataset_id', id)
       .order('created_at', { ascending: false })
       .limit(5),
+    client.rpc('dataset_side_totals', { p_dataset_id: id }),
+    client
+      .from('column_layouts')
+      .select('side, header_key, layout')
+      .eq('domain', record.domain)
+      .order('updated_at', { ascending: false })
+      // ponytail: the latest 200 are plenty for one practice's banks. Look up by
+      // heading instead if anyone collects more.
+      .limit(200),
   ]);
+
+  const totals: Partial<Record<RecordSide, SideTotals>> = {};
+  for (const row of (sideTotals ?? []) as { side: RecordSide; in_minor: string; out_minor: string }[]) {
+    totals[row.side] = { inMinor: row.in_minor, outMinor: row.out_minor };
+  }
+  const savedLayouts: Record<RecordSide, SavedLayout[]> = { source: [], ledger: [] };
+  for (const row of (layouts ?? []) as { side: RecordSide; header_key: string; layout: unknown }[]) {
+    // Checked on the way out too: an older version of the app may have saved it.
+    const layout = readLayout(row.layout);
+    if (layout !== null) savedLayouts[row.side].push({ key: row.header_key, layout });
+  }
 
   const history = (runs ?? []) as RunRow[];
 
@@ -88,6 +116,8 @@ export default async function DatasetPage({
             domain={record.domain === 'bank' ? 'bank' : 'settlement'}
             sourceCount={sourceCount ?? 0}
             ledgerCount={ledgerCount ?? 0}
+            totals={totals}
+            savedLayouts={savedLayouts}
           />
         </div>
 
