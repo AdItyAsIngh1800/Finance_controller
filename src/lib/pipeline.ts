@@ -29,6 +29,7 @@ import { reconcile } from '@/core/reconcile/engine';
 import { recordKey } from '@/core/reconcile/tiers';
 import type {
   Domain,
+  IsoDate,
   MatchDecision,
   MatchStatus,
   MatchTier,
@@ -39,6 +40,7 @@ import type {
   ReconResult,
   SettlementDetail,
 } from '@/core/types';
+import { outsidePeriodMessage } from './period';
 import { decodeFromJsonb, encodeForJsonb, readMinorColumn } from './serialize';
 import { fetchAll } from './supabase/query';
 
@@ -67,6 +69,8 @@ export interface IngestResult {
   readonly inserted: number;
   /** Row-level problems. Non-empty means nothing was written. */
   readonly errors: readonly RowError[];
+  /** Something worth saying about a file that did load, or `null`. */
+  readonly note: string | null;
 }
 
 /**
@@ -86,7 +90,8 @@ export interface IngestResult {
  * @param client - Supabase client bound to the signed-in user's session.
  * @param options - Dataset, side, domain, and file contents. `layout` says which
  *   column is which when the file is not in the app's own layout; it is
- *   remembered once the file has loaded.
+ *   remembered once the file has loaded. `period` is the dataset's month, used
+ *   only to say how many rows fall outside it.
  * @returns How many records were written, or the errors that prevented it.
  */
 export async function ingestCsv(
@@ -97,24 +102,30 @@ export async function ingestCsv(
     readonly side: RecordSide;
     readonly text: string;
     readonly layout?: FileLayout;
+    readonly period: IsoDate | null;
   },
 ): Promise<IngestResult> {
-  const { datasetId, domain, side, text, layout } = options;
+  const { datasetId, domain, side, text, layout, period } = options;
   const parsed =
     layout === undefined
       ? parseForDomain(domain, text, side)
       : readWithLayout(text, domain, side, layout);
 
   if (parsed.errors.length > 0) {
-    return { inserted: 0, errors: parsed.errors };
+    return { inserted: 0, errors: parsed.errors, note: null };
   }
   if (parsed.records.length === 0) {
-    return { inserted: 0, errors: [{ lineNumber: 1, reason: 'file contains no data rows' }] };
+    return {
+      inserted: 0,
+      errors: [{ lineNumber: 1, reason: 'file contains no data rows' }],
+      note: null,
+    };
   }
 
   const inserted = await replaceCsvSide(client, { datasetId, side, records: parsed.records });
   if (layout !== undefined) await rememberLayout(client, { domain, side, text, layout });
-  return { inserted, errors: [] };
+  const note = outsidePeriodMessage(parsed.records.map((record) => record.date), period);
+  return { inserted, errors: [], note };
 }
 
 /**

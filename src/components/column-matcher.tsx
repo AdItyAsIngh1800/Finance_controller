@@ -30,7 +30,8 @@ import {
 import { parseGrid, type CsvRow } from '@/core/adapters/csv';
 import { parseDate } from '@/core/dates';
 import { formatMinor, sumMinor, type Minor } from '@/core/money';
-import type { Domain, NormalizedRecord, RecordSide } from '@/core/types';
+import type { Domain, IsoDate, NormalizedRecord, RecordSide } from '@/core/types';
+import { outsidePeriodMessage } from '@/lib/period';
 import type { SheetText } from '@/lib/spreadsheet';
 import { Button, Card, Notice, SelectField, TableScroller } from './ui';
 
@@ -64,6 +65,7 @@ function gridOf(text: string): { readonly grid: readonly CsvRow[]; readonly prob
  * @param props.sheets - Its contents. A CSV is one sheet; a workbook may have more.
  * @param props.saved - Column choices confirmed before, for this domain and side.
  * @param props.other - Totals already loaded on the other side, if any.
+ * @param props.period - The month the dataset is for, if it has one.
  * @param props.busy - Whether the file is being sent.
  * @param props.onLoad - Called with the CSV text and the confirmed choices.
  * @param props.onCancel - Called when the person backs out.
@@ -76,6 +78,7 @@ export function ColumnMatcher({
   sheets,
   saved,
   other,
+  period,
   busy,
   onLoad,
   onCancel,
@@ -87,6 +90,7 @@ export function ColumnMatcher({
   readonly sheets: readonly SheetText[];
   readonly saved: readonly SavedLayout[];
   readonly other: OtherSide | null;
+  readonly period: IsoDate | null;
   readonly busy: boolean;
   readonly onLoad: (text: string, layout: FileLayout) => void;
   readonly onCancel: () => void;
@@ -341,7 +345,7 @@ export function ColumnMatcher({
               <CompareChoice layout={layout} records={result.records} onChange={change} />
             )}
 
-            {result !== null && <Preview result={result} other={other} />}
+            {result !== null && <Preview result={result} other={other} period={period} />}
           </>
         )}
 
@@ -424,12 +428,15 @@ function CompareChoice({
 function Preview({
   result,
   other,
+  period,
 }: {
   readonly result: ReturnType<typeof readGridWithLayout>;
   readonly other: OtherSide | null;
+  readonly period: IsoDate | null;
 }) {
   const totals = previewTotals(result);
   const days = result.records.map((record) => record.date).sort();
+  const outside = outsidePeriodMessage(days, period);
 
   return (
     <div className="mt-6 space-y-4">
@@ -487,6 +494,8 @@ function Preview({
             {totals.withoutReference > 0 &&
               ` ${totals.withoutReference.toLocaleString()} row${totals.withoutReference === 1 ? ' has' : 's have'} no reference, so ${totals.withoutReference === 1 ? 'it' : 'they'} can be suggested but never matched automatically.`}
           </p>
+
+          {outside !== null && <Notice tone="warning">{outside}</Notice>}
 
           <TableScroller label="First rows as they will be stored">
             <table className="w-full min-w-[32rem] text-sm">

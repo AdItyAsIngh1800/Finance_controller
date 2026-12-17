@@ -16,6 +16,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { readLayout, type FileLayout } from '@/core/adapters/columns';
 import { isRecordSide } from '@/core/taxonomy';
+import type { Domain, IsoDate } from '@/core/types';
 import { ingestCsv } from '@/lib/pipeline';
 import { createClient, getCurrentUser } from '@/lib/supabase/server';
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from '@/lib/upload-limit';
@@ -88,7 +89,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   // dataset belonging to someone else, so this doubles as the access check.
   const { data: dataset, error } = await client
     .from('datasets')
-    .select('id, domain')
+    .select('id, domain, period')
     .eq('id', datasetId)
     .maybeSingle();
 
@@ -102,7 +103,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     const result = await ingestCsv(client, {
       datasetId,
-      domain: (dataset as { domain: 'settlement' | 'bank' }).domain,
+      domain: (dataset as { domain: Domain }).domain,
+      period: (dataset as { period: IsoDate | null }).period,
       side,
       text: await file.text(),
       ...(layout === undefined ? {} : { layout }),
@@ -119,7 +121,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    return NextResponse.json({ inserted: result.inserted });
+    return NextResponse.json({ inserted: result.inserted, note: result.note });
   } catch (cause) {
     return NextResponse.json(
       { error: cause instanceof Error ? cause.message : 'Ingestion failed.' },

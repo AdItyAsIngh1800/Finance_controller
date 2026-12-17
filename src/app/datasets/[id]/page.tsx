@@ -161,6 +161,7 @@ export default async function DatasetPage({
             ledgerCount={ledgerCount ?? 0}
             totals={totals}
             savedLayouts={savedLayouts}
+            period={record.period}
           />
         </div>
 
